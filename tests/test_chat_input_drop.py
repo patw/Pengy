@@ -1,10 +1,10 @@
-"""Desktop file drops must follow the same attachment path as the paperclip."""
+"""Desktop composer clipboard and file-drop behavior."""
 import pytest
 
 pytest.importorskip("PySide6", reason="GUI tests require the optional GUI extra")
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
+from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage, QTextFormat
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 
@@ -13,6 +13,50 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 from pengy.ui.chat_input import ChatInputWidget
+
+
+@pytest.mark.parametrize("has_plain_text", [True, False])
+def test_formatted_paste_uses_plain_text(qapp, has_plain_text):
+    widget = ChatInputWidget()
+    edit = widget._edit
+    edit.setPlainText("replace me")
+    edit.selectAll()
+    mime = QMimeData()
+    mime.setHtml('<b style="color: red">hello</b><br><i>world</i>')
+    if has_plain_text:
+        mime.setText("hello\n  world")
+    clipboard = qapp.clipboard()
+    clipboard.setMimeData(mime)
+    try:
+        assert edit.canPaste()
+        edit.paste()
+        assert edit.toPlainText() == ("hello\n  world" if has_plain_text else "hello\nworld")
+        assert not edit.currentCharFormat().fontItalic()
+        cursor = edit.textCursor()
+        cursor.setPosition(1)
+        assert not cursor.charFormat().hasProperty(QTextFormat.Property.ForegroundBrush)
+    finally:
+        clipboard.clear()
+
+
+def test_clipboard_image_paste_still_attaches(qapp):
+    widget = ChatInputWidget()
+    widget._edit.setPlainText("draft")
+    image = QImage(4, 4, QImage.Format.Format_RGB32)
+    image.fill(0x3366FF)
+    mime = QMimeData()
+    mime.setImageData(image)
+    clipboard = qapp.clipboard()
+    clipboard.setMimeData(mime)
+    try:
+        assert widget._edit.canPaste()
+        widget._edit.paste()
+        assert widget._edit.toPlainText() == "draft"
+        attachment, = widget._attachments
+        assert not QImage(str(attachment)).isNull()
+        attachment.unlink()
+    finally:
+        clipboard.clear()
 
 
 def _drop(widget, urls):

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QFileDialog, QMessageBox,
 )
 from PySide6.QtCore import Signal, Qt, QMimeData
-from PySide6.QtGui import QKeyEvent, QImage, QPixmap, QTextCursor
+from PySide6.QtGui import QKeyEvent, QImage, QPixmap, QTextCursor, QTextDocumentFragment
 
 from pengy.ui.theme import chat_font, get_theme, scaled_size
 from pengy.ui.icons import apply_button_icon, themed_icon
@@ -106,6 +106,7 @@ class _InputEdit(QTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPlaceholderText("Type a message... (Enter to send, Shift+Enter for new line)")
+        self.setAcceptRichText(False)
         self.setAcceptDrops(True)
         self._file_dragging = False
         self.apply_theme(get_theme())
@@ -158,12 +159,18 @@ class _InputEdit(QTextEdit):
         super().resizeEvent(event)
         self._autosize()
 
+    def canInsertFromMimeData(self, source: QMimeData):
+        return source.hasImage() or source.hasHtml() or super().canInsertFromMimeData(source)
+
     def insertFromMimeData(self, source: QMimeData):
         image_path = _image_from_mime(source)
         if image_path is not None:
             self.image_pasted.emit(image_path)
             return
-        super().insertFromMimeData(source)
+        if source.hasHtml() and not source.hasText():
+            self.insertPlainText(QTextDocumentFragment.fromHtml(source.html()).toPlainText())
+        else:
+            super().insertFromMimeData(source)
 
     def _set_file_dragging(self, active: bool):
         if self._file_dragging != active:
