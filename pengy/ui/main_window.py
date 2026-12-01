@@ -131,6 +131,7 @@ class MainWindow(QMainWindow):
         # Left sidebar
         left_splitter = QSplitter(Qt.Orientation.Vertical)
         self.chat_history = ChatHistoryWidget()
+        self.chat_history.set_status_dot_style(self.config.get("status_dot_style", "circle"))
         self.chat_history.new_chat_requested.connect(self.create_new_chat)
         left_splitter.addWidget(self.chat_history)
 
@@ -565,6 +566,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             dialog.get_config()
             save_config(self.config)
+            self.chat_history.set_status_dot_style(self.config.get("status_dot_style", "circle"))
             self.apply_theme()
             self.load_chat_list()
             if self.active_chat_id:

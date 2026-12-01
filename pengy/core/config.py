@@ -85,6 +85,7 @@ DEFAULTS = {
     "ui_scale": 100,
     "theme_mode": "system",  # "system" | "light" | "dark"
     "theme_accent": "default",  # "default" | "blue" | "teal" | "green" | "orange" | "red" | "pink" | "purple"
+    "status_dot_style": "circle",  # "circle" | "gel" — how the sidebar status dot is drawn
     "user_agent": "PengyAgent/1.0",
     "llm_timeout": 300,
     "tool_timeout": 300,

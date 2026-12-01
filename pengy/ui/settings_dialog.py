@@ -100,6 +100,19 @@ class SettingsDialog(QDialog):
         self.theme_accent_combo.setToolTip("Highlight color for buttons, links, and selection highlights.")
         ui_layout.addRow(_label("Accent color:", "Highlight color for buttons, links, and selection highlights."), self.theme_accent_combo)
 
+        # Status dot style: how the sidebar indicator is drawn. Lives in the
+        # settings dialog rather than as a constant so the shape is a
+        # preference, not a hardcode.
+        self.status_dot_style_combo = QComboBox()
+        self.status_dot_style_combo.addItem("Flat circle", "circle")
+        self.status_dot_style_combo.addItem("Gel bead", "gel")
+        for i in range(self.status_dot_style_combo.count()):
+            if self.status_dot_style_combo.itemData(i) == config.get("status_dot_style", "circle"):
+                self.status_dot_style_combo.setCurrentIndex(i)
+                break
+        self.status_dot_style_combo.setToolTip("How the sidebar status indicator is drawn. Applies immediately.")
+        ui_layout.addRow(_label("Status dot:", "How the sidebar status indicator is drawn. Applies immediately."), self.status_dot_style_combo)
+
         # Chat role labels are derived at render time from these two; nothing is
         # written into chat files, so existing chats change label with no migration.
         # The fields are prefilled with the string that ships as the default -- the
@@ -717,6 +730,7 @@ class SettingsDialog(QDialog):
         self.config["context_keep_turns"] = self.context_keep_turns_spinbox.value()
         self.config["theme_mode"] = self.theme_mode_combo.currentData()
         self.config["theme_accent"] = self.theme_accent_combo.currentData()
+        self.config["status_dot_style"] = self.status_dot_style_combo.currentData()
         # Saving the default text stores empty, so a future change to the shipped
         # default is not pinned by a config file that happens to repeat it.
         for key, field in (("user_label", "user_label_input"),

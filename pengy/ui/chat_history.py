@@ -8,11 +8,14 @@ from PySide6.QtWidgets import (
     QMessageBox, QComboBox, QLineEdit, QStackedWidget,
 )
 from PySide6.QtCore import Signal, Qt, QTimer, QSize
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QTextDocument
+from PySide6.QtGui import (
+    QAction, QKeySequence, QShortcut, QTextDocument, QGuiApplication,
+)
 
 from pengy.core.chat_search import parse_query, search_chats
 from pengy.ui.theme import get_theme, scaled_size
 from pengy.ui.icons import apply_button_icon, themed_icon
+from pengy.ui.status_dot import render_dot
 
 
 class _ResultsList(QListWidget):
@@ -83,6 +86,8 @@ class ChatHistoryWidget(QWidget):
         self._theme = get_theme()
         self._search_generation = 0
         self._search_cancel = threading.Event()
+        self._status_dot_style = "circle"
+        self._status_dot_color = self._theme.get("success_soft", "#a6e3a1")
         self.setup_ui()
         self.apply_theme(self._theme)
 
@@ -174,8 +179,10 @@ class ChatHistoryWidget(QWidget):
         self.status_label.setStyleSheet(f"font-weight: bold; color: {self._theme['fg']};")
         status_row_layout.addWidget(self.status_label)
 
-        self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet(f"color: {self._theme['success_soft']}; font-size: 14px;")
+        # The dot is *drawn*, not a "●" glyph: see _refresh_status_dot().
+        self._status_dot_color = self._theme["success_soft"]
+        self.status_dot = QLabel()
+        self._refresh_status_dot()
         status_row_layout.addWidget(self.status_dot)
 
         self.status_text = QLabel("Idle")
@@ -280,7 +287,37 @@ class ChatHistoryWidget(QWidget):
         for label in (self.model_label, self.effort_label, self.tokens_label, self.rate_label):
             label.setStyleSheet(f"color: {theme['fg']};")
         self.model_hint_label.setStyleSheet(f"color: {theme['muted']}; font-size: 9pt;")
+        # The dot's diameter is derived from the scale, so a scale change
+        # must redraw it.
+        self._refresh_status_dot()
         self.load_chats([]) if False else None  # keep method import-safe; rows are restyled on reload
+
+    def _refresh_status_dot(self):
+        """Draw the status dot: flat circle or gel bead.
+
+        The diameter comes from scaled_size(13), the buffer from the device
+        pixel ratio (widget's own screen when parented, else the primary
+        screen, so the first render is not drawn at 1x).
+        """
+        diameter = scaled_size(13, self._theme)
+        screen = self.screen()
+        if screen is not None:
+            dpr = self.devicePixelRatioF()
+        else:
+            screen = QGuiApplication.primaryScreen()
+            dpr = screen.devicePixelRatio() if screen is not None else 1.0
+        self.status_dot.setPixmap(render_dot(
+            diameter, dpr, self._status_dot_color,
+            self._theme.get("mode", "dark"), self._status_dot_style))
+
+    def _set_status_dot_color(self, color):
+        self._status_dot_color = color
+        self._refresh_status_dot()
+
+    def set_status_dot_style(self, style):
+        """How the sidebar status indicator is drawn ("circle" or "gel")."""
+        self._status_dot_style = "gel" if style == "gel" else "circle"
+        self._refresh_status_dot()
 
     def _make_item_widget(self, chat_id: str, title: str) -> QWidget:
         """Create the inline widget for a chat list row."""
@@ -569,19 +606,19 @@ class ChatHistoryWidget(QWidget):
         """Toggle the status dot between idle (green) and thinking (red blinking)."""
         if thinking:
             self._dot_phase = True
-            self.status_dot.setStyleSheet(f"color: {self._theme['danger']}; font-size: 14px;")
+            self._set_status_dot_color(self._theme["danger"])
             self.status_text.setText("Thinking…")
             self._blink_timer.start()
         else:
             self._blink_timer.stop()
-            self.status_dot.setStyleSheet(f"color: {self._theme['success_soft']}; font-size: 14px;")
+            self._set_status_dot_color(self._theme["success_soft"])
             self.status_text.setText("Idle")
 
     def set_tool_running(self, running: bool):
         """Show a solid orange dot while a tool is executing."""
         if running:
             self._blink_timer.stop()
-            self.status_dot.setStyleSheet(f"color: {self._theme['running']}; font-size: 14px;")
+            self._set_status_dot_color(self._theme["running"])
             self.status_text.setText("Running Tool…")
             # Force an immediate synchronous repaint so the orange bubble is
             # visible on screen before the caller unblocks the worker thread.
@@ -592,7 +629,7 @@ class ChatHistoryWidget(QWidget):
         else:
             # Revert to thinking (red blinking) — caller should have set that
             self._dot_phase = True
-            self.status_dot.setStyleSheet(f"color: {self._theme['danger']}; font-size: 14px;")
+            self._set_status_dot_color(self._theme["danger"])
             self.status_text.setText("Thinking…")
             self._blink_timer.start()
 
@@ -604,13 +641,13 @@ class ChatHistoryWidget(QWidget):
         final_response event overwrites it via the normal status setters.
         """
         self._blink_timer.stop()
-        self.status_dot.setStyleSheet(f"color: {self._theme['muted']}; font-size: 14px;")
+        self._set_status_dot_color(self._theme["muted"])
         self.status_text.setText(text)
 
     def _blink_dot(self):
         self._dot_phase = not self._dot_phase
         color = self._theme['danger'] if self._dot_phase else "transparent"
-        self.status_dot.setStyleSheet(f"color: {color}; font-size: 14px;")
+        self._set_status_dot_color(color)
 
     def set_models(self, models: list[str], current: str):
         """Populate the model dropdown, keeping *current* selected."""
