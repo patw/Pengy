@@ -422,6 +422,19 @@ def test_provider_view_repairs_the_request_not_the_history():
     assert history[1]["tool_calls"][0]["function"]["arguments"] == BROKEN
 
 
+def test_provider_view_strips_shared_transcript_timestamps():
+    from pengy.core.llm_client import _provider_view
+
+    history = [
+        {"role": "user", "content": "hello", "ts": "2026-12-01T09:30:00"},
+        {"role": "assistant", "content": "hi", "ts": "2026-12-01T09:30:04"},
+    ]
+    view = _provider_view(history, "local")
+    assert view == [{"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "hi"}]
+    assert [msg["ts"] for msg in history] == ["2026-12-01T09:30:00", "2026-12-01T09:30:04"]
+
+
 def test_powershell_output_never_carries_ansi():
     """pwsh colours error records even into a pipe, and OutputRendering=PlainText
     only suppresses it from 7.5: 7.4.6 sends ESC[31;1mWrite-Error: ... (measured

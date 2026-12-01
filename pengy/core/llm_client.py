@@ -489,11 +489,12 @@ def _is_proxy_reasoning(details) -> bool:
             and details.get("format") == "openai-proxy/reasoning-v1")
 
 
-def _without_cross_model_proxy_state(messages: list[dict], model: str) -> list[dict]:
-    """Filter request copies only; keep the opaque state in persisted history."""
+def _request_message_copies(messages: list[dict], model: str) -> list[dict]:
+    """Remove local metadata and incompatible proxy state from request copies."""
     result = []
     for message in messages:
         copy = dict(message)
+        copy.pop("ts", None)  # Local transcript metadata from shared chat files.
         details = copy.get("reasoning_details")
         if _is_proxy_reasoning(details) and details.get("proxy_model") != model:
             copy.pop("reasoning_details", None)
@@ -502,7 +503,7 @@ def _without_cross_model_proxy_state(messages: list[dict], model: str) -> list[d
 
 
 def _provider_view(messages: list[dict], model: str) -> list[dict]:
-    """The request-side copy of the history: proxy state filtered, arguments repaired.
+    """The request-side copy of the history: local metadata stripped, proxy state filtered, arguments repaired.
 
     Kept as one funnel so no provider view can be built with an unparseable
     tool-call arguments string still in it -- see
@@ -511,7 +512,7 @@ def _provider_view(messages: list[dict], model: str) -> list[dict]:
     modified.
     """
     request_messages, _ = repair_unparseable_arguments(
-        _without_cross_model_proxy_state(messages, model))
+        _request_message_copies(messages, model))
     return request_messages
 
 
