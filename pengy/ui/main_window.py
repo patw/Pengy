@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QSplitter, QWidget, QVBoxLayout, QHBoxLayout,
     QDialog, QPushButton, QDialogButtonBox, QLabel, QInputDialog, QLineEdit,
     QApplication, QPlainTextEdit, QTabWidget, QToolButton, QRadioButton,
-    QButtonGroup, QScrollArea, QGroupBox, QTabBar, QMessageBox,
+    QButtonGroup, QScrollArea, QGroupBox, QTabBar, QMessageBox, QStackedWidget,
 )
 from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QTextOption, QIcon
@@ -50,6 +50,9 @@ class _TabSession:
     tool_running: bool = False
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # This tab's unsent draft, attachments, and queue strip are tab-local. Drafts
+    # live only in this widget and are never written to chat/config storage.
+    chat_input: ChatInputWidget | None = None
     # Messages typed while this tab's turn was running. Memory only: a message
     # that was never sent must not appear in chats.json as if it had been.
     queue: MessageQueue = field(default_factory=MessageQueue)
@@ -71,6 +74,7 @@ class MainWindow(QMainWindow):
         # tab state
         self.open_tabs: dict[str, _TabSession] = {}
         self.active_chat_id: str | None = None
+        self._composer_stack: QStackedWidget | None = None
         # map worker id() → chat_id so signal handlers can find their session
         self._worker_to_chat: dict[int, str] = {}
         # workers that have been abandoned but threads are still running
@@ -156,11 +160,12 @@ class MainWindow(QMainWindow):
         input_layout = QHBoxLayout(input_row)
         input_layout.setContentsMargins(8, 4, 8, 4)
 
-        self.chat_input = ChatInputWidget()
-        self.chat_input.message_sent.connect(self.send_message)
-        self.chat_input.queue_recall_requested.connect(self._recall_queued)
-        self.chat_input.empty_submit.connect(self._on_empty_submit)
-        input_layout.addWidget(self.chat_input)
+        # Each chat owns its composer; only the active tab's page is visible.
+        self._composer_stack = QStackedWidget()
+        self.chat_input = ChatInputWidget()  # empty placeholder before the first tab
+        self._empty_composer = self.chat_input
+        self._composer_stack.addWidget(self.chat_input)
+        input_layout.addWidget(self._composer_stack)
 
         self._redact_btn = QPushButton("Redact")
         apply_button_icon(self._redact_btn, "delete", self._theme, size=16,
@@ -204,26 +209,36 @@ class MainWindow(QMainWindow):
 
     # ── Window-wide drag & drop ───────────────────────────────────
 
+    def _active_composer(self) -> ChatInputWidget | None:
+        session = self._tab_for_chat(self.active_chat_id or "")
+        return session.chat_input if session else None
+
     def dragEnterEvent(self, event):
-        if self.chat_input.can_accept_drag(event.mimeData()):
-            self.chat_input.show_drop_cue(True)
+        composer = self._active_composer()
+        if composer and composer.can_accept_drag(event.mimeData()):
+            composer.show_drop_cue(True)
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event):
-        if self.chat_input.can_accept_drag(event.mimeData()):
+        composer = self._active_composer()
+        if composer and composer.can_accept_drag(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event):
-        self.chat_input.show_drop_cue(False)
+        composer = self._active_composer()
+        if composer:
+            composer.show_drop_cue(False)
         event.accept()
 
     def dropEvent(self, event):
-        self.chat_input.show_drop_cue(False)
-        if self.chat_input.handle_drop(event.mimeData()):
+        composer = self._active_composer()
+        if composer:
+            composer.show_drop_cue(False)
+        if composer and composer.handle_drop(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -253,6 +268,10 @@ class MainWindow(QMainWindow):
 
         self.open_tabs[chat["id"]] = session
         title = chat.get("title", "New Chat")[:30]
+        # Lightweight test harnesses may exercise tab rendering without building
+        # the input row; normal windows always have the composer stack.
+        if getattr(self, "_composer_stack", None) is not None:
+            session.chat_input = self._build_composer_for(session)
         idx = self.tab_widget.addTab(chat_view, title)
         self._install_tab_close_button(idx)
         self._update_tab_title(session)  # install the initial idle dot and tooltip
@@ -328,8 +347,15 @@ class MainWindow(QMainWindow):
                 save_chat(session.chat)
 
         self.tab_widget.removeTab(index)
-        self.open_tabs.pop(chat_id, None)
+        if session and session.chat_input:
+            closing_composer = session.chat_input
+            self._composer_stack.removeWidget(closing_composer)
+            closing_composer.deleteLater()
+            session.chat_input = None
+            if self.chat_input is closing_composer:
+                self.chat_input = self._empty_composer
 
+        self.open_tabs.pop(chat_id, None)
         self._save_open_tabs()
 
         # If the user closed the last tab, always give them a fresh one
@@ -345,6 +371,9 @@ class MainWindow(QMainWindow):
             if session.chat_view is chat_view:
                 self.active_chat_id = cid
                 self.chat_history.select_chat_by_id(cid)
+                if session.chat_input:
+                    self._composer_stack.setCurrentWidget(session.chat_input)
+                    self.chat_input = session.chat_input
                 self._update_quick_settings_for(session)
                 self._stop_btn.setVisible(session.thinking)
                 self._refresh_queue_ui(session)
@@ -352,6 +381,24 @@ class MainWindow(QMainWindow):
 
     def _tab_for_chat(self, chat_id: str) -> _TabSession | None:
         return self.open_tabs.get(chat_id)
+
+    def _build_composer_for(self, session: _TabSession) -> ChatInputWidget:
+        composer = ChatInputWidget()
+        composer.message_sent.connect(
+            lambda text, images, s=session: self.send_message(text, images)
+            if s is self._tab_for_chat(self.active_chat_id or "") else None
+        )
+        composer.queue_recall_requested.connect(
+            lambda direction, s=session, c=composer: self._recall_queued_for(s, c, direction)
+        )
+        composer.empty_submit.connect(
+            lambda s=session: self._release_queued(s)
+            if not self._session_busy(s) else None
+        )
+        composer.apply_theme(self._theme)
+        composer.set_queue_state(session.queue.previews(), session.queue.held, self._session_busy(session))
+        self._composer_stack.addWidget(composer)
+        return composer
 
     def _save_open_tabs(self):
         """Persist the list of open chat IDs to config."""
@@ -438,6 +485,12 @@ class MainWindow(QMainWindow):
                     if self.tab_widget.widget(i) is only_session.chat_view:
                         self.tab_widget.removeTab(i)
                         break
+                old_composer = only_session.chat_input
+                self._composer_stack.removeWidget(old_composer)
+                old_composer.deleteLater()
+                only_session.chat_input = None
+                if self.chat_input is old_composer:
+                    self.chat_input = self._empty_composer
                 self.open_tabs.pop(only_id, None)
 
         chat = get_chat(chat_id)
@@ -459,7 +512,9 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qt_app_stylesheet(self._theme))
-        self.chat_input.apply_theme(self._theme)
+        for session in self.open_tabs.values():
+            if session.chat_input:
+                session.chat_input.apply_theme(self._theme)
         self.chat_history.apply_theme(self._theme)
         self._refresh_all_tab_indicators()
         self._redact_btn.setFixedHeight(scaled_size(32, self._theme))
@@ -795,13 +850,10 @@ class MainWindow(QMainWindow):
         self._refresh_queue_ui(session)
 
     def _refresh_queue_ui(self, session: _TabSession):
-        """Render the active tab's queue strip. One composer is shared by every
-        tab, so the others refresh when they become active (_on_tab_changed)."""
-        if not session or session is not self._tab_for_chat(self.active_chat_id or ""):
+        """Refresh this tab's queue strip, including while it is in background."""
+        if not session or not session.chat_input:
             return
-        if getattr(self, "chat_input", None) is None:
-            return
-        self.chat_input.set_queue_state(
+        session.chat_input.set_queue_state(
             session.queue.previews(), session.queue.held, self._session_busy(session)
         )
 
@@ -818,27 +870,28 @@ class MainWindow(QMainWindow):
         self._start_turn(session, nxt.text, nxt.images)
 
     def _on_empty_submit(self):
-        """Enter on an empty composer: release the oldest queued message (how a
-        queue parked by Stop gets going again)."""
+        """Compatibility helper for the active tab's empty-submit action."""
         session = self._tab_for_chat(self.active_chat_id) if self.active_chat_id else None
         if session and not self._session_busy(session):
             self._release_queued(session)
 
     def _recall_queued(self, direction: int):
-        """Up (-1) puts the newest queued message back in the composer to edit; Down
-        (+1) the oldest. The entry leaves the queue while it is edited, so pressing
-        Enter re-queues it (while the turn runs) and nothing is sent twice."""
+        """Compatibility helper for recalling from the active tab."""
         session = self._tab_for_chat(self.active_chat_id) if self.active_chat_id else None
-        if not session or session.queue.is_empty():
-            return
-        if not self.chat_input.composer_empty():
+        if session and session.chat_input:
+            self._recall_queued_for(session, session.chat_input, direction)
+
+    def _recall_queued_for(self, session: _TabSession, composer: ChatInputWidget,
+                           direction: int):
+        """Move a queued message back into the owning tab's composer for editing."""
+        if not session or session.queue.is_empty() or not composer.composer_empty():
             return
         item = session.queue.take_newest() if direction < 0 else session.queue.take_oldest()
         if not item.text and not item.images:
             return
-        self.chat_input.set_composer_text(item.text)
+        composer.set_composer_text(item.text)
         if item.images:
-            self.chat_input.attach_paths(item.images)
+            composer.attach_paths(item.images)
         self._refresh_queue_ui(session)
 
     def _process_response(self, session: _TabSession, messages: list[dict]):

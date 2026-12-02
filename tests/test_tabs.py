@@ -194,6 +194,64 @@ def test_sudo_dialog_closes_when_worker_abandoned(window):
     assert worker._cancelled.is_set()
 
 
+class TestPerTabComposer:
+    def test_each_tab_keeps_its_own_draft(self, window):
+        first = _active_session(window)
+        first.chat_input.set_composer_text("draft for first")
+        _dirty_chat(first)
+        window.create_new_chat()
+        second = _active_session(window)
+        second.chat_input.set_composer_text("draft for second")
+
+        first_index = next(i for i in range(window.tab_widget.count())
+                           if window.tab_widget.widget(i) is first.chat_view)
+        second_index = next(i for i in range(window.tab_widget.count())
+                            if window.tab_widget.widget(i) is second.chat_view)
+        window.tab_widget.setCurrentIndex(first_index)
+        assert window._composer_stack.currentWidget() is first.chat_input
+        assert first.chat_input._edit.toPlainText() == "draft for first"
+        window.tab_widget.setCurrentIndex(second_index)
+        assert window._composer_stack.currentWidget() is second.chat_input
+        assert second.chat_input._edit.toPlainText() == "draft for second"
+        assert first.chat_input._edit.toPlainText() == "draft for first"
+
+    def test_unsent_draft_is_not_persisted_when_tab_closes(self, window, tmp_cfg):
+        session = _active_session(window)
+        session.chat_input.set_composer_text("unsent private draft")
+        index = next(i for i in range(window.tab_widget.count())
+                     if window.tab_widget.widget(i) is session.chat_view)
+        window._close_tab(index)
+        stored = "".join(path.read_text(errors="replace")
+                         for path in tmp_cfg.rglob("*.json") if path.is_file())
+        assert "unsent private draft" not in stored
+
+    def test_composer_send_is_bound_to_its_own_active_tab(self, window, monkeypatch):
+        first = _active_session(window)
+        _dirty_chat(first)
+        window.create_new_chat()
+        second = _active_session(window)
+        sent = []
+        monkeypatch.setattr(window, "send_message", lambda text, images: sent.append(text))
+
+        first.chat_input.message_sent.emit("background draft", [])
+        assert sent == []
+        second.chat_input.message_sent.emit("second tab", [])
+        assert sent == ["second tab"]
+
+    def test_new_tab_composer_is_empty_and_queue_refresh_is_tab_local(self, window):
+        first = _active_session(window)
+        first.chat_input.set_composer_text("first draft")
+        _dirty_chat(first)
+        window.create_new_chat()
+        second = _active_session(window)
+        assert second.chat_input is not first.chat_input
+        assert second.chat_input._edit.toPlainText() == ""
+        first.queue.enqueue("queued for first", [])
+        window._refresh_queue_ui(first)
+        assert "queued for first" in first.chat_input._queue_label.text()
+        assert "queued for first" not in second.chat_input._queue_label.text()
+
+
 class TestTabLifecycle:
     def test_starts_with_one_tab(self, window):
         assert _tab_count(window) == 1
