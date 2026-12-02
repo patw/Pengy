@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QScrollArea, QGroupBox, QTabBar, QMessageBox,
 )
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut, QTextOption
+from PySide6.QtGui import QKeySequence, QShortcut, QTextOption, QIcon
 
 from pengy.core.config import recovery_options
 from pengy.core.config import DEFAULTS, load_config, save_config, render_system_message, chat_identity
@@ -35,6 +35,7 @@ from pengy.ui.bulk_rename import (
 )
 from pengy.ui.theme import get_theme, qt_app_stylesheet, scaled_size
 from pengy.ui.icons import apply_button_icon
+from pengy.ui.status_dot import render_dot
 
 
 @dataclass
@@ -254,6 +255,7 @@ class MainWindow(QMainWindow):
         title = chat.get("title", "New Chat")[:30]
         idx = self.tab_widget.addTab(chat_view, title)
         self._install_tab_close_button(idx)
+        self._update_tab_title(session)  # install the initial idle dot and tooltip
 
         if switch_to:
             self.tab_widget.setCurrentIndex(idx)
@@ -357,14 +359,46 @@ class MainWindow(QMainWindow):
         save_config(self.config)
 
     def _update_tab_title(self, session: _TabSession):
-        """Update the tab label with optional status indicator."""
+        """Update the title and per-chat status indicator for this tab."""
         base = session.chat.get("title", "New Chat")[:30]
-        prefix = "● " if session.thinking else ""
-
         for i in range(self.tab_widget.count()):
             if self.tab_widget.widget(i) is session.chat_view:
-                self.tab_widget.setTabText(i, f"{prefix}{base}")
+                self.tab_widget.setTabText(i, base)
+                self._refresh_tab_indicator(i, session)
                 return
+
+    def _refresh_tab_indicator(self, index: int, session: _TabSession):
+        """Draw this tab's own live state; the tooltip provides non-color text."""
+        if session.tool_running:
+            color, label = self._theme["running"], "Running Tool…"
+        elif session.thinking:
+            color, label = self._theme["danger"], "Thinking…"
+        else:
+            color, label = self._theme["success_soft"], "Idle"
+
+        screen = self.tab_widget.screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        dpr = screen.devicePixelRatio() if screen is not None else 1.0
+        diameter = scaled_size(13, self._theme)
+        pixmap = render_dot(diameter, dpr, color, self._theme.get("mode", "dark"),
+                            self.config.get("status_dot_style", "circle"))
+        icon = QIcon()
+        # QTabBar may request Selected/Active/Disabled variants. Pin every
+        # combination so Qt does not recolor a status color with the highlight.
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Disabled, QIcon.Mode.Active, QIcon.Mode.Selected):
+            for state in (QIcon.State.Off, QIcon.State.On):
+                icon.addPixmap(pixmap, mode, state)
+        self.tab_widget.setTabIcon(index, icon)
+        title = session.chat.get("title", "New Chat")
+        self.tab_widget.setTabToolTip(index, f"{title} — {label}")
+
+    def _refresh_all_tab_indicators(self):
+        for index in range(self.tab_widget.count()):
+            view = self.tab_widget.widget(index)
+            session = next((s for s in self.open_tabs.values() if s.chat_view is view), None)
+            if session is not None:
+                self._refresh_tab_indicator(index, session)
 
     # ── Chat list / sidebar interaction ───────────────────────────
 
@@ -427,6 +461,7 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(qt_app_stylesheet(self._theme))
         self.chat_input.apply_theme(self._theme)
         self.chat_history.apply_theme(self._theme)
+        self._refresh_all_tab_indicators()
         self._redact_btn.setFixedHeight(scaled_size(32, self._theme))
         apply_button_icon(self._redact_btn, "delete", self._theme, size=16,
                           color_role="muted", active_role="danger")
@@ -567,6 +602,7 @@ class MainWindow(QMainWindow):
             dialog.get_config()
             save_config(self.config)
             self.chat_history.set_status_dot_style(self.config.get("status_dot_style", "circle"))
+            self._refresh_all_tab_indicators()
             self.apply_theme()
             self.load_chat_list()
             if self.active_chat_id:

@@ -1039,6 +1039,9 @@ class TestCumulativeTokens:
             open_tabs = {}
             _render_message = MainWindow._render_message
             _install_tab_close_button = MainWindow._install_tab_close_button
+            _update_tab_title = MainWindow._update_tab_title
+            _refresh_tab_indicator = MainWindow._refresh_tab_indicator
+            config = {}
             _save_open_tabs = lambda self: None
 
         window = _MinimalWindow()

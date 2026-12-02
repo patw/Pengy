@@ -85,6 +85,56 @@ def _dirty_chat(session: _TabSession):
 # ── tests ───────────────────────────────────────────────────────────
 
 
+def test_each_tab_has_an_independent_status_dot(window):
+    from PySide6.QtGui import QIcon
+
+    first = _active_session(window)
+    first.chat["title"] = "First"
+    first.chat["messages"] = [{"role": "user", "content": "keep this tab"}]
+    window._update_tab_title(first)
+    window.create_new_chat()
+    second = _active_session(window)
+    second.chat["title"] = "Second"
+    window._update_tab_title(second)
+
+    def index_for(session):
+        return next(i for i in range(window.tab_widget.count())
+                    if window.tab_widget.widget(i) is session.chat_view)
+
+    first_i, second_i = index_for(first), index_for(second)
+    assert not window.tab_widget.tabIcon(first_i).isNull()
+    assert not window.tab_widget.tabIcon(second_i).isNull()
+    assert window.tab_widget.tabText(first_i) == "First"
+    from PySide6.QtGui import QColor
+
+    def center_color(index, mode=QIcon.Mode.Normal):
+        pm = window.tab_widget.tabIcon(index).pixmap(13, 13, mode, QIcon.State.Off)
+        image = pm.toImage()
+        return image.pixelColor(image.width() // 2, image.height() // 2)
+
+    assert center_color(first_i) == QColor(window._theme["success_soft"])
+    assert "Idle" in window.tab_widget.tabToolTip(first_i)
+
+    first.thinking = True
+    window._update_tab_title(first)
+    assert "Thinking" in window.tab_widget.tabToolTip(first_i)
+    assert center_color(first_i) == QColor(window._theme["danger"])
+    assert "●" not in window.tab_widget.tabText(first_i)
+    assert "Idle" in window.tab_widget.tabToolTip(second_i)
+
+    second.thinking = True
+    second.tool_running = True
+    window._update_tab_title(second)
+    assert "Running Tool" in window.tab_widget.tabToolTip(second_i)
+    assert center_color(second_i) == QColor(window._theme["running"])
+    window.tab_widget.setCurrentIndex(first_i)
+    assert "Running Tool" in window.tab_widget.tabToolTip(second_i)
+    selected = window.tab_widget.tabIcon(first_i).pixmap(
+        13, 13, QIcon.Mode.Selected, QIcon.State.Off)
+    assert not selected.isNull()
+    image = selected.toImage()
+    assert image.pixelColor(image.width() // 2, image.height() // 2) == QColor(window._theme["danger"])
+
 def test_sudo_dialog_closes_when_worker_finishes(window, monkeypatch):
     """A finished worker must not leave a clickable prompt with a stale target."""
     from PySide6.QtCore import QTimer
