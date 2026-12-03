@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **OpenAI SDK 2.x → 3.x: the default transport is httpx2 over the OS trust store.** `openai` is now `>=3.0.0` (lock moved 2.44.0 → 3.63.0). The explicit `DefaultHttpxClient(verify=truststore.SSLContext(...))` context — which existed because the 2.x SDK verified against a frozen certifi bundle that kept a revoked root — is no longer needed: the 3.x SDK defaults to OS-trust-store verification via httpx2 (which itself pulls `truststore` as an indirect dependency), so the explicit TLS context and the direct `truststore` dependency (and its `DefaultHttpxClient` import and TLS-dance comment) are gone. HTTPS behavior is unchanged: verify against what the OS trusts. Web search is not covered by this: ddgs's primp transport still compiles a root list that includes that root (v1.12.5); that is a primp/upstream issue.
+
 ## v1.16.4 — 2026-12-02
 
 - **Every chat tab keeps its own composer.** Draft text, attachments and queue strips are tab-local; switching tabs restores the draft, and a new tab starts empty. Sending, queue recall/release and window-wide drops route to the correct chat. Unsent drafts remain memory-only and are not saved to chats/settings. Adapted from kodekrash's [per-tab-composer branch](https://github.com/kodekrash/PengyR/tree/per-tab-composer); credit to kodekrash.

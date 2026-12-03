@@ -320,7 +320,6 @@ python -m pytest tests/ -v
 | Package | Purpose | Installed by default? |
 |---------|---------|:---------------------:|
 | openai | OpenAI-compatible API client | ✅ |
-| truststore | HTTPS verification against the OS certificate store | ✅ |
 | ddgs | DuckDuckGo web search | ✅ |
 | Pillow | Image attachments and processing | ✅ |
 | flask | Web UI framework | ✅ |

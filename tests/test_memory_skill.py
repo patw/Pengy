@@ -38,14 +38,14 @@ def texts(store, *args):
 def test_a_question_in_the_users_own_words_finds_the_note(tmp_path):
     """The whole point: the agent should not need to remember the exact wording."""
     store = tmp_path / "memory.jsonl"
-    add(store, "HTTPS uses truststore because certifi kept a revoked root",
+    add(store, "HTTPS verifies through the OS trust store, not the frozen certifi roots",
         "--subject", "pengy", "--tags", "tls")
     add(store, "The printer bed needs glue stick on PEI at 60C",
         "--subject", "workshop", "--tags", "3dprint")
 
     found = run(store, "search", "--q", "why does https keep failing on a revoked ca")
     assert found.returncode == 0, found.stderr
-    assert "truststore" in found.stdout
+    assert "certifi" in found.stdout
     assert "printer" not in found.stdout
 
 

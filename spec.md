@@ -1051,8 +1051,7 @@ Tasks are reusable prompt templates stored in `~/.config/pengy/tasks.json` (same
 
 | Package | Version | Purpose | Installed |
 |---------|---------|---------|-----------|
-| openai | >= 1.0.0 | OpenAI-compatible API client | default |
-| truststore | >= 0.10 | HTTPS verification against the OS certificate store | default |
+| openai | >= 3.0.0 | OpenAI-compatible API client | default |
 | ddgs | >= 9.0.0 | DuckDuckGo web search | default |
 | Pillow | >= 10.0.0 | Image attachments and preprocessing | default |
 | rich | >= 13.0.0 | CLI formatting (tables, panels, markdown) | default |

@@ -7,9 +7,9 @@ one habit nearly every agent needs and almost none start with.
 
 ``search`` is BM25 over the note text, subject and tags, with a little stemming,
 so a question phrased in your own words finds the note: ask "why does https keep
-failing on a revoked certificate" and the note about truststore still comes back
-first. Matching *any* word is enough to be found; matching more of them ranks
-higher; an exact phrase lifts a note further.
+failing on a revoked certificate" and the note about the OS trust store still
+comes back first. Matching *any* word is enough to be found; matching more of
+them ranks higher; an exact phrase lifts a note further.
 
     ./memory.py add --text "Pengy's UI tests need QT_QPA_PLATFORM=offscreen"
     ./memory.py search --q "why do the gui tests need a display"

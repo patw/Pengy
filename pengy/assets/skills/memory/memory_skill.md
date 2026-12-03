@@ -76,8 +76,9 @@ python3 memory.py add --subject pengy --tags tests \
 ```
 
 - **Specific beats tidy.** A path, a command, a version, a `file:line`.
-- **Say why**, not just what. "Uses truststore because certifi kept a revoked
-  root" is a note; "uses truststore" is trivia.
+- **Say why**, not just what. "Uses the OS trust store via httpx2 because the
+  frozen certifi roots kept a revoked root" is a note; "uses the OS trust store"
+  is trivia.
 - **Date lives in `ts`**, so don't repeat it in the text.
 - **One note per fact.** Three related facts are three notes — they get found
   independently.
