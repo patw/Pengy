@@ -28,7 +28,10 @@ def overflow(message="This model's maximum context length is 1024 tokens", code=
     # where OpenAI's SDK uses a different internal HTTP transport.
     from unittest.mock import Mock
     body = {"error": {"message": message, "code": code}}
-    response = Mock(status_code=400, headers={}, request=Mock(), json=lambda: body)
+    # openai 3.x's BadRequestError sanitizes response.request (needs .headers) and
+    # reads response.history/next_request before discarding the response.
+    response = Mock(status_code=400, headers={}, request=Mock(headers={}),
+                    history=[], next_request=None, json=lambda: body)
     return BadRequestError(message, response=response, body=body)
 
 

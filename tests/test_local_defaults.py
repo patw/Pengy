@@ -43,8 +43,9 @@ def _connection_error() -> APIConnectionError:
     transport is ``httpx2``, while a local venv has openai 2.x + ``httpx`` --
     importing either name here makes the suite pass on one and fail to even
     *collect* on the other, which is precisely what happened on the first push.
-    ``APIConnectionError`` only stores this object (verified against openai
-    3.14.1 and 2.46.0), so a stand-in is faithful.
+    ``APIConnectionError`` stores this object, sanitized by openai 3.x, which reads
+    ``.headers`` (verified against openai 3.63.0 and 2.44.0), so a stand-in
+    carrying an empty mapping is faithful.
     """
     return APIConnectionError(request=_StubRequest())
 
@@ -54,6 +55,9 @@ class _StubRequest:
 
     method = "POST"
     url = "http://127.0.0.1:11434/v1/chat/completions"
+    # openai 3.x sanitizes the stored request (``_error_request``) and reads
+    # ``.headers`` while doing it.
+    headers = {}
 
 
 class TestDefaultsAreLocalAndKeyless:

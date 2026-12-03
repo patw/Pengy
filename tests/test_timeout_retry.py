@@ -54,9 +54,11 @@ def fake_request(url: str):
     whichever HTTP library the SDK happens to ship: openai 2.x brings ``httpx``,
     openai 3.x brings ``httpx2``, and CI installs the latter, where the bare
     import fails and every module importing this one fails to collect.  Same
-    stub shape as the ``APIStatusError`` responses below.
+    stub shape as the ``APIStatusError`` responses below.  openai 3.x
+    sanitizes the request when it is stored (``_error_request``), which reads
+    ``.headers``, so the stand-in carries an (empty) mapping.
     """
-    return type("Req", (), {"url": url})()
+    return type("Req", (), {"url": url, "headers": {}})()
 
 
 # ── Wire fixture: queued (status, body, headers), with a repeat tail ──────────
@@ -178,7 +180,9 @@ def test_transient_statuses_are_proxy_and_upstream_gone():
 
 def test_classification_names_budget_and_reason_for_every_shape(wire):
     def status_error(code: int) -> APIStatusError:
-        response = type("R", (), {"status_code": code, "headers": {}, "request": None})()
+        response = type("R", (), {"status_code": code, "headers": {},
+                               "request": fake_request(wire.base_url),
+                               "history": [], "next_request": None})()
         return APIStatusError(f"HTTP {code}", response=response, body={})
 
     deadline = APITimeoutError(fake_request(wire.base_url))
@@ -200,7 +204,9 @@ def test_classification_names_budget_and_reason_for_every_shape(wire):
 
 def test_classification_covers_both_shapes_and_excludes_the_rest(wire):
     def status_error(code: int) -> APIStatusError:
-        response = type("R", (), {"status_code": code, "headers": {}, "request": None})()
+        response = type("R", (), {"status_code": code, "headers": {},
+                               "request": fake_request(wire.base_url),
+                               "history": [], "next_request": None})()
         return APIStatusError(f"HTTP {code}", response=response, body={})
 
     assert _is_timeout_error(status_error(408))
