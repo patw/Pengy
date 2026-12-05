@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Docs: using Claude directly, without a proxy.** `docs/api-compatibility.md` documents Anthropic's OpenAI-compatible endpoint (`https://api.anthropic.com/v1`, verified 2026-12-05 against their compatibility docs): what works (chat, streaming, tools, vision), what is ignored (`reasoning_effort`, image `detail`, ...), what 400s, and what needs `openai-proxy` instead (prompt caching, thinking, PDFs, citations, Responses API). Pengy's own defaults trip none of the 400 cases. No code change.
+
 - **OpenAI SDK 2.x → 3.x: the default transport is httpx2 over the OS trust store.** `openai` is now `>=3.0.0` (lock moved 2.44.0 → 3.63.0). The explicit `DefaultHttpxClient(verify=truststore.SSLContext(...))` context — which existed because the 2.x SDK verified against a frozen certifi bundle that kept a revoked root — is no longer needed: the 3.x SDK defaults to OS-trust-store verification via httpx2 (which itself pulls `truststore` as an indirect dependency), so the explicit TLS context and the direct `truststore` dependency (and its `DefaultHttpxClient` import and TLS-dance comment) are gone. HTTPS behavior is unchanged: verify against what the OS trusts. Web search is not covered by this: ddgs's primp transport still compiles a root list that includes that root (v1.12.5); that is a primp/upstream issue.
 
 ## v1.16.4 — 2026-12-02
