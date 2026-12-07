@@ -469,9 +469,14 @@ class TestTasks:
             prompt.ask.side_effect = ["Ada", "French"]
             cli._cmd_task(["1"])
 
-        assert cli.current_chat["messages"][-1] == {
-            "role": "user", "content": "Say hello to Ada in French",
-        }
+        assert cli.current_chat["messages"][-1]["role"] == "user"
+        assert cli.current_chat["messages"][-1]["content"] == "Say hello to Ada in French"
+        # User messages are stamped at creation: recording is unconditional
+        # (free local metadata); the timestamps_in_provider_view flag only
+        # gates whether the provider view renders the stamp.
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
+                            cli.current_chat["messages"][-1].get("ts", "")), \
+            cli.current_chat["messages"][-1].get("ts")
 
     def test_task_with_no_placeholders_never_prompts(self, tmp_cfg):
         from pengy.core.task_manager import create_task

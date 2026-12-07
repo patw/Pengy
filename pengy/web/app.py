@@ -33,7 +33,7 @@ from pengy.core.chat_search import search_chats
 from pengy.core.chat_manager import (
     create_chat, delete_chat, get_chat, load_index, save_chat, save_chat_progress,
     clean_dangling_tool_calls, elide_old_tool_results, redact_last_message, add_usage,
-    TITLE_SOURCES, TITLE_SOURCE_MODEL, TITLE_SOURCE_USER,
+    TITLE_SOURCES, TITLE_SOURCE_MODEL, TITLE_SOURCE_USER, now_ts,
 )
 from pengy.core.image_utils import preprocess as preprocess_image
 from pengy.core.attachments import derivative_path, import_image_bytes, resolve_history, attachment_label
@@ -662,6 +662,7 @@ class WebWorker:
                 tool_context=self._tool_context,
                 chat_id=chat["id"],
                 event_sink=self._put_event,
+                timestamps_in_provider_view=config.get("timestamps_in_provider_view", "tools"),
                 **recovery_options(config),
             )
             send_value = None
@@ -763,11 +764,14 @@ class WebWorker:
                     content = response.get("content", "")
                     # The generator already put this on its own message list;
                     # persist it too, or the assistant tool_calls message above
-                    # is left dangling in chat history.
+                    # is left dangling in chat history. The event carries the
+                    # creation-time ts; copy it so the persisted stamp is the
+                    # one the model saw.
                     chat["messages"].append({
                         "role": "tool",
                         "tool_call_id": response["tool_call_id"],
                         "content": content,
+                        "ts": response.get("ts") or now_ts(),
                     })
                     self._save_progress(chat)
                     self._put_event({
@@ -786,6 +790,7 @@ class WebWorker:
                         "role": "tool",
                         "tool_call_id": response["tool_call_id"],
                         "content": content,
+                        "ts": response.get("ts") or now_ts(),
                     })
                     self._save_progress(chat)
                     display = content if len(content) <= 3000 else content[:3000] + "\n… [truncated]"
@@ -970,7 +975,7 @@ def chat_send(chat_id: str):
         existing.cancel()
 
     # Store the display version in chat history (no base64 bloat)
-    chat["messages"].append({"role": "user", "content": display_content, **({"attachments": attachment_refs} if attachment_refs else {})})
+    chat["messages"].append({"role": "user", "content": display_content, "ts": now_ts(), **({"attachments": attachment_refs} if attachment_refs else {})})
     if chat.get("title") == "New Chat":
         chat["title"] = display_content[:50] + ("…" if len(display_content) > 50 else "")
     save_chat(chat)

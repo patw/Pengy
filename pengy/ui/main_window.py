@@ -17,7 +17,7 @@ from pengy.core.model_cache import cached_models_for
 from pengy.core.chat_manager import (
     load_index, create_chat, save_chat, get_chat, delete_chat, TITLE_SOURCE_MODEL,
     clean_dangling_tool_calls, elide_old_tool_results, redact_last_message,
-    add_usage,
+    add_usage, now_ts,
 )
 from pengy.core.llm_client import LLMClient
 from pengy.core.attachments import attachment_label, import_image, resolve_history
@@ -803,7 +803,7 @@ class MainWindow(QMainWindow):
                     quality=self.config.get("image_quality", 85)))
             except Exception as exc:
                 QMessageBox.warning(self, "Image unavailable", f"Could not import {image_path.name}: {exc}")
-        user_msg = {"role": "user", "content": text, **({"attachments": refs} if refs else {})}
+        user_msg = {"role": "user", "content": text, "ts": now_ts(), **({"attachments": refs} if refs else {})}
         session.chat["messages"].append(user_msg)
         display_content = "\n".join([*(attachment_label(ref) for ref in refs), text]).strip()
         session.chat_view.append_message("user", {"content": text, "attachments": refs},
@@ -910,6 +910,7 @@ class MainWindow(QMainWindow):
             preserve_reasoning=bool(self.config.get("preserve_reasoning", False)),
             model=self._model_for_session(session),
             recovery_options={"chat_id": chat_id, **recovery_options(self.config)},
+            timestamps_in_provider_view=self.config.get("timestamps_in_provider_view", "tools"),
         )
         thread = QThread()
         worker.moveToThread(thread)
@@ -1030,10 +1031,13 @@ class MainWindow(QMainWindow):
         elif response["type"] == "question_result":
             # The generator already has this on its own message list; persist it
             # too, or the assistant tool_calls message above is left dangling.
+            # The event carries the creation-time ts; copy it so the persisted
+            # stamp is the one the model saw.
             session.chat["messages"].append({
                 "role": "tool",
                 "tool_call_id": response["tool_call_id"],
                 "content": response.get("content", ""),
+                "ts": response.get("ts") or now_ts(),
             })
             save_chat(session.chat)
         elif response["type"] == "tool_result":
@@ -1046,6 +1050,7 @@ class MainWindow(QMainWindow):
                 "role": "tool",
                 "tool_call_id": response["tool_call_id"],
                 "content": response["content"],
+                "ts": response.get("ts") or now_ts(),
             })
             save_chat(session.chat)
             session.chat_view.append_message("tool_result", response)

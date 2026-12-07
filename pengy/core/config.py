@@ -68,6 +68,14 @@ DEFAULTS = {
     "model": "",
     "system_message": DEFAULT_SYSTEM_MESSAGE,
     "tool_confirmation": "none",  # "all" | "safe" | "none"
+    # Render `[YYYY-MM-DD HH:MM:SS] ` from each message's stored `ts` into the
+    # provider view so the model can reason about elapsed time between tool
+    # calls. "off" | "tools" | "tools+user". Recording `ts` is unconditional
+    # (free local metadata, same as the Rust GUI's user/assistant stamps);
+    # this flag only gates rendering. The stamp is a pure function of the
+    # stored ts, so stamped history is byte-stable and cache-safe (design
+    # doc §2 I2 — never derive a stamp from "now" at render time).
+    "timestamps_in_provider_view": "tools",
     "reasoning_effort": "",  # "" (provider default) | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
     "preserve_reasoning": False,
     "context_keep_turns": 0,

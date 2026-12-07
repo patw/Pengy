@@ -28,7 +28,7 @@ from pengy.core.chat_manager import TITLE_SOURCE_MODEL, TITLE_SOURCE_USER
 from pengy.core.chat_manager import (
     load_index, get_chat, create_chat, save_chat, save_chat_progress, delete_chat,
     clean_dangling_tool_calls, elide_old_tool_results, redact_last_message,
-    add_usage,
+    add_usage, now_ts,
 )
 from pengy.core import task_manager
 from pengy.core.text_attach import budget_for_model, read_text_attachment
@@ -469,7 +469,7 @@ class PengyCLI:
                 chat = create_chat()
                 chat["title"] = _truncate(display_content, 50)
                 refs = [import_image(p, p.name, max_dimension=self.config.get("image_max_dimension", 4096), max_mb=self.config.get("image_max_mb", 4.5), quality=self.config.get("image_quality", 85)) for p in image_paths]
-                chat["messages"].append({"role": "user", "content": prompt_text, **({"attachments": refs} if refs else {})})
+                chat["messages"].append({"role": "user", "content": prompt_text, "ts": now_ts(), **({"attachments": refs} if refs else {})})
                 save_chat(chat)
 
             messages = self._build_messages(chat, prompt_text,
@@ -616,7 +616,7 @@ class PengyCLI:
                     refs.append(import_image(path, path.name, max_dimension=self.config.get("image_max_dimension", 4096), max_mb=self.config.get("image_max_mb", 4.5), quality=self.config.get("image_quality", 85)))
                 except Exception as exc:
                     self.console.print(f"[yellow]Warning: could not import {path.name}: {exc}[/yellow]")
-        self.current_chat["messages"].append({"role": "user", "content": display_content, **({"attachments": refs} if refs else {})})
+        self.current_chat["messages"].append({"role": "user", "content": display_content, "ts": now_ts(), **({"attachments": refs} if refs else {})})
         if self.current_chat["title"] == "New Chat":
             self.current_chat["title"] = _truncate(display_content, 50)
 
@@ -1749,6 +1749,7 @@ class PengyCLI:
             preserve_reasoning=bool(self.config.get("preserve_reasoning", False)),
             chat_id=chat["id"] if not self._no_save else "",
             event_sink=_recovery_event_sink,
+            timestamps_in_provider_view=self.config.get("timestamps_in_provider_view", "tools"),
             **recovery_options(self.config),
         )
         self._yolo_this_turn = False
@@ -1853,11 +1854,14 @@ class PengyCLI:
                     self._render_tool_result({"content": response.get("content", ""), "declined": False})
                     # The generator already has this on its own message list;
                     # persist it too, or the assistant tool_calls message is
-                    # left dangling in chat history.
+                    # left dangling in chat history. The event carries the
+                    # creation-time ts; copy it so the persisted stamp is the
+                    # one the model saw (one clock read per message).
                     chat["messages"].append({
                         "role": "tool",
                         "tool_call_id": response["tool_call_id"],
                         "content": response.get("content", ""),
+                        "ts": response.get("ts") or now_ts(),
                     })
                     self._save_progress(chat)
 
@@ -1868,6 +1872,7 @@ class PengyCLI:
                         "role": "tool",
                         "tool_call_id": response["tool_call_id"],
                         "content": response["content"],
+                        "ts": response.get("ts") or now_ts(),
                     })
                     self._save_progress(chat)
 

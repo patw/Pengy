@@ -2,6 +2,7 @@
 import json
 import math
 import random
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from urllib.parse import urlparse
 from openai import APITimeoutError, APIConnectionError, APIStatusError, OpenAI
 
 from pengy.core import tools as _tools_mod
+from pengy.core.chat_manager import now_ts
 from pengy.core.image_capabilities import images_rejected, remember_image_rejection
 from pengy.core.context_recovery import Recovery, SUMMARY_PROMPT
 from pengy.core.context_pressure import Pressure, input_chars, budgets, identity
@@ -487,12 +489,41 @@ def _is_proxy_reasoning(details) -> bool:
             and details.get("format") == "openai-proxy/reasoning-v1")
 
 
-def _request_message_copies(messages: list[dict], model: str) -> list[dict]:
-    """Remove local metadata and incompatible proxy state from request copies."""
+_STAMP_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ")
+
+
+def _render_stamp(ts: str) -> str:
+    """``[2026-12-06 16:22:05] `` — a pure function of the stored ``ts``.
+
+    Cache invariant I2 (design doc §2): the render must produce identical
+    bytes on every request for a given message, so stamped history enters
+    the cached prefix once and stays there. Never derive a stamp from "now"
+    at render time, and never localise it differently on a later request.
+    """
+    return "[" + ts.replace("T", " ") + "] "
+
+
+def _request_message_copies(messages: list[dict], model: str, timestamps: str = "off") -> list[dict]:
+    """Remove local metadata and incompatible proxy state from request copies.
+
+    *timestamps* is the ``timestamps_in_provider_view`` setting: "off"
+    strips ``ts`` silently (the historical behaviour), "tools" renders
+    ``[YYYY-MM-DD HH:MM:SS] `` from it onto tool messages, "tools+user"
+    also onto user messages. Assistant and system messages are never
+    stamped; messages without ``ts`` render unchanged (no backfill);
+    content that already starts with a stamp is not stamped twice;
+    non-string content (multimodal user messages) is left alone.
+    """
     result = []
     for message in messages:
         copy = dict(message)
-        copy.pop("ts", None)  # Local transcript metadata from shared chat files.
+        ts = copy.pop("ts", None)  # Local transcript metadata from shared chat files.
+        if ts and timestamps != "off":
+            roles = ("tool", "user") if timestamps == "tools+user" else ("tool",)
+            content = copy.get("content")
+            if (copy.get("role") in roles and isinstance(content, str)
+                    and not _STAMP_RE.match(content)):
+                copy["content"] = _render_stamp(ts) + content
         details = copy.get("reasoning_details")
         if _is_proxy_reasoning(details) and details.get("proxy_model") != model:
             copy.pop("reasoning_details", None)
@@ -500,8 +531,8 @@ def _request_message_copies(messages: list[dict], model: str) -> list[dict]:
     return result
 
 
-def _provider_view(messages: list[dict], model: str) -> list[dict]:
-    """The request-side copy of the history: local metadata stripped, proxy state filtered, arguments repaired.
+def _provider_view(messages: list[dict], model: str, timestamps: str = "off") -> list[dict]:
+    """The request-side copy of the history: local metadata stripped, proxy state filtered, arguments repaired, timestamps rendered.
 
     Kept as one funnel so no provider view can be built with an unparseable
     tool-call arguments string still in it -- see
@@ -510,7 +541,7 @@ def _provider_view(messages: list[dict], model: str) -> list[dict]:
     modified.
     """
     request_messages, _ = repair_unparseable_arguments(
-        _request_message_copies(messages, model))
+        _request_message_copies(messages, model, timestamps))
     return request_messages
 
 
@@ -1028,7 +1059,8 @@ class LLMClient:
              context_window: int = 0, context_windows: dict | None = None,
              context_window_auto: bool = False, compact_at_percent: int = 75,
              context_window_modes: dict | None = None,
-             empty_reply_thinking_off: str = "", empty_reply_thinking_off_models: dict | None = None):
+             empty_reply_thinking_off: str = "", empty_reply_thinking_off_models: dict | None = None,
+             timestamps_in_provider_view: str = "off"):
         """
         Send a chat request and handle tool calls.
         Yields intermediate tool call info for UI updates.
@@ -1051,6 +1083,17 @@ class LLMClient:
         ``retrying`` notice when one is retried.  It is invoked on the same
         thread as this generator, so a frontend's normal event path is safe
         to pass as the sink.
+
+        *timestamps_in_provider_view* is the ``timestamps_in_provider_view``
+        setting ("off" | "tools" | "tools+user"): when not "off", the
+        provider view renders ``[YYYY-MM-DD HH:MM:SS] `` from each message's
+        stored ``ts`` onto tool (and optionally user) messages, so the model
+        can reason about elapsed time between its own actions. The API
+        default is "off"; the shipped frontends pass the setting, which
+        defaults to "tools". Tool messages created by this loop are stamped
+        at creation and carry the same ``ts`` on the yielded
+        ``tool_result``/``question_result`` events, so frontends persist
+        exactly what the model saw (one clock read per message).
         """
         current_messages = list(messages)
         # Request-only reductions: tool events and persisted chat retain full output.
@@ -1166,7 +1209,8 @@ class LLMClient:
         while True:
             # A validated provider-only reduction persists across tool rounds.
             request_messages = _provider_view(
-                recovery.apply(current_messages), model or self.model)
+                recovery.apply(current_messages), model or self.model,
+                timestamps=timestamps_in_provider_view)
             image_input_rejected = image_input_rejected or images_rejected(self.base_url, model or self.model)
             if image_input_rejected:
                 request_messages = [dict(msg) for msg in request_messages]
@@ -1185,7 +1229,7 @@ class LLMClient:
                         event["reason"] = "proactive"
                         event["message"] = f"Compacting before the window fills — {event['chars_removed']:,} fewer characters. Full history retained."
                         yield event
-                        request_messages = _provider_view(recovery.apply(current_messages), selected_model)
+                        request_messages = _provider_view(recovery.apply(current_messages), selected_model, timestamps=timestamps_in_provider_view)
                         if image_input_rejected: _suppress_images(request_messages, image_rejection)
                         pressure.compacted(pressure.estimate(input_chars(request_messages, _tools_mod.TOOLS)), threshold)
                     else: proactive_failed = True
@@ -1271,7 +1315,7 @@ class LLMClient:
                             request_messages = recovery.apply(current_messages)
                             if image_input_rejected:
                                 _suppress_images(request_messages, image_rejection)
-                            request_messages = _provider_view(request_messages, model or self.model)
+                            request_messages = _provider_view(request_messages, model or self.model, timestamps=timestamps_in_provider_view)
                             continue
                         raise GenerationLimitError(_generation_limit_message(
                             choice.message.content, bool(choice.message.tool_calls),
@@ -1303,7 +1347,7 @@ class LLMClient:
                                 request_messages = recovery.apply(current_messages)
                                 if image_input_rejected:
                                     _suppress_images(request_messages, image_rejection)
-                                request_messages = _provider_view(request_messages, model or self.model)
+                                request_messages = _provider_view(request_messages, model or self.model, timestamps=timestamps_in_provider_view)
                                 continue
                             raise RuntimeError("Model context limit reached; could not fit the protected task after bounded recovery. Full history retained; try a shorter request or a new chat.") from e
                         if context_retries < _MAX_CONTEXT_RETRIES:
@@ -1480,10 +1524,14 @@ class LLMClient:
                     if tool_name == "ask_user_question":
                         tool_args, arg_error = _tools_mod.validate_question_arguments(tool_args)
                         if arg_error:
+                            # Stamp at creation; the event carries the same ts
+                            # so frontends persist exactly what the model saw.
+                            ts = now_ts()
                             current_messages.append({
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "content": arg_error,
+                                "ts": ts,
                             })
                             yield {
                                 "type": "tool_result",
@@ -1491,6 +1539,7 @@ class LLMClient:
                                 "name": tool_name,
                                 "args": tool_args,
                                 "content": arg_error,
+                                "ts": ts,
                                 "declined": False,
                             }
                             continue
@@ -1510,26 +1559,31 @@ class LLMClient:
                         if response and response.get("answered"):
                             answers = response.get("answers", [])
                             result_text = _format_question_answers(questions, answers)
+                            ts = now_ts()
                             current_messages.append({
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "content": result_text,
+                                "ts": ts,
                             })
                             yield {
                                 "type": "question_result",
                                 "tool_call_id": tool_call.id,
                                 "name": tool_name,
                                 "content": result_text,
+                                "ts": ts,
                             }
                         else:
                             # A headless run (no one to ask) is not a refusal:
                             # tell the model to decide and say what it assumed.
                             unanswered = (NO_USER_ANSWER if response and response.get("unavailable")
                                           else "User cancelled the question.")
+                            ts = now_ts()
                             current_messages.append({
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "content": unanswered,
+                                "ts": ts,
                             })
                             yield {
                                 "type": "tool_result",
@@ -1537,6 +1591,7 @@ class LLMClient:
                                 "name": tool_name,
                                 "args": tool_args,
                                 "content": unanswered,
+                                "ts": ts,
                                 "declined": True,
                             }
                         continue
@@ -1552,42 +1607,48 @@ class LLMClient:
                                "args": tool_args, "tool_call_id": tool_call.id,
                                "usage": dict(accumulated_usage)}
                         result = _run_tool(tool_name, tool_args, tool_context)
+                        ts = now_ts()
                         current_messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call.id,
                             "content": result,
+                            "ts": ts,
                         })
                         yield {"type": "tool_result", "tool_call_id": tool_call.id,
                                "name": tool_name, "args": tool_args,
-                               "content": result, "declined": False}
+                               "content": result, "ts": ts, "declined": False}
                     else:
                         confirm = yield {"type": "tool_request", "name": tool_name,
                                          "args": tool_args, "tool_call_id": tool_call.id,
                                          "usage": dict(accumulated_usage)}
                         if confirm and confirm.get("confirmed"):
                             result = _run_tool(tool_name, tool_args, tool_context)
+                            ts = now_ts()
                             current_messages.append({
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "content": result,
+                                "ts": ts,
                             })
                             yield {"type": "tool_result", "tool_call_id": tool_call.id,
                                    "name": tool_name, "args": tool_args,
-                                   "content": result, "declined": False}
+                                   "content": result, "ts": ts, "declined": False}
                         else:
                             # A headless run (cron, script, CI) has nobody to ask.
                             # "Declined by user" reads as a refusal and stopped the
                             # whole run with nothing done; say what is actually true.
                             declined_msg = (NO_USER_CONFIRM if confirm and confirm.get("unavailable")
                                             else "Tool execution was declined by user.")
+                            ts = now_ts()
                             current_messages.append({
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "content": declined_msg,
+                                "ts": ts,
                             })
                             yield {"type": "tool_result", "tool_call_id": tool_call.id,
                                    "name": tool_name, "args": tool_args,
-                                   "content": declined_msg, "declined": True}
+                                   "content": declined_msg, "ts": ts, "declined": True}
 
                 # read_image parks its picture on the tool context because a
                 # role:"tool" message only accepts string content on

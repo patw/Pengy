@@ -14,6 +14,18 @@ from pengy.core.config import get_config_dir
 logger = logging.getLogger(__name__)
 
 
+def now_ts() -> str:
+    """Local wall-clock time for transcript `ts` metadata, `YYYY-MM-DDTHH:MM:SS`.
+
+    Same shape as `Chat.created_at` (minus microseconds) and the Rust
+    edition's `chat_manager::now_ts()`. Display-only metadata: the provider
+    view renders it as a `[YYYY-MM-DD HH:MM:SS]` prefix on tool (and
+    optionally user) messages and strips the key from the request. Written
+    once, at message creation; never rewritten on load or save.
+    """
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
 # ---------------------------------------------------------------------------
 # storage layout
 # ---------------------------------------------------------------------------
