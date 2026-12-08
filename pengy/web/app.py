@@ -1623,6 +1623,9 @@ def settings_view():
         if effort in ("", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
             config["reasoning_effort"] = effort
         config["preserve_reasoning"] = request.form.get("preserve_reasoning") == "1"
+        ts_mode = request.form.get("timestamps_in_provider_view", "tools")
+        if ts_mode in ("off", "tools", "tools+user"):
+            config["timestamps_in_provider_view"] = ts_mode
         try:
             config["llm_timeout"] = max(1, int(request.form.get("llm_timeout", 300)))
         except ValueError:

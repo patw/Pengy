@@ -127,6 +127,25 @@
       </div>
 
       <div class="mb-3">
+        <label class="form-label fw-semibold">Timestamps in Requests</label>
+        <select name="timestamps_in_provider_view" class="form-select">
+          <option value="off"
+            {% if config.timestamps_in_provider_view == 'off' %}selected{% endif %}>
+            Off — no prefixes in the request
+          </option>
+          <option value="tools"
+            {% if config.timestamps_in_provider_view == 'tools' or not config.timestamps_in_provider_view %}selected{% endif %}>
+            Tool results (default)
+          </option>
+          <option value="tools+user"
+            {% if config.timestamps_in_provider_view == 'tools+user' %}selected{% endif %}>
+            Tool results and user messages
+          </option>
+        </select>
+        <div class="form-text">What the model sees of its own history timing. Rendering only — stamps are always recorded</div>
+      </div>
+
+      <div class="mb-3">
         <label class="form-label fw-semibold">LLM Timeout (seconds)</label>
         <input type="number" name="llm_timeout" class="form-control"
                value="{{ config.llm_timeout }}" min="1" max="3600">

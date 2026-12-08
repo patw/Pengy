@@ -213,7 +213,11 @@ def _safe_json_load(path: Path) -> dict | list | None:
     if not path.exists():
         return None
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        # "utf-8-sig" reads a plain UTF-8 file unchanged and tolerates a leading
+        # BOM, which PowerShell 5.1's `Set-Content -Encoding utf8` always writes.
+        # With plain "utf-8" a BOM raised JSONDecodeError, the user's settings were
+        # renamed to settings.json.corrupt-<ts>, and the app came up on defaults.
+        with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
         import time

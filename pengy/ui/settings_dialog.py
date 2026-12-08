@@ -237,6 +237,38 @@ class SettingsDialog(QDialog):
         self.preserve_reasoning_checkbox.setToolTip("When checked, reasoning_content / reasoning / reasoning_details fields returned by the provider are kept. Leave off if your proxy rejects unknown message fields.")
         llm_layout.addRow(_label("Preserve reasoning:", "When checked, reasoning_content / reasoning / reasoning_details fields returned by the provider are kept."), self.preserve_reasoning_checkbox)
 
+        # Provider-view timestamps: what the model sees of its own history. The
+        # stamps are recorded unconditionally (free local metadata); this gates
+        # *rendering* only, so "off" costs nothing but hides the prefixes.
+        self.timestamps_combo = QComboBox()
+        self.timestamps_combo.setObjectName("timestampsView")
+        for label, value in (
+            ("Off -- no prefixes in the request", "off"),
+            ("Tool results (default)", "tools"),
+            ("Tool results and user messages", "tools+user"),
+        ):
+            self.timestamps_combo.addItem(label, value)
+        current_ts = config.get("timestamps_in_provider_view", "tools")
+        # An unknown value (a typo, or a file from a future version) must land on
+        # the shipped default rather than on whichever item happens to be first --
+        # otherwise the next Save silently writes "off" for a user who never
+        # touched the control. The core treats an unknown mode as "tools" too.
+        if current_ts not in ("off", "tools", "tools+user"):
+            current_ts = "tools"
+        for i in range(self.timestamps_combo.count()):
+            if self.timestamps_combo.itemData(i) == current_ts:
+                self.timestamps_combo.setCurrentIndex(i)
+        self.timestamps_combo.setToolTip(
+            "Stamps the model sees on its own history: tool results say when the agent "
+            "acted, so it can tell 'still waiting' from 'it hung'; user messages add the "
+            "human's turns too. Stamps are always recorded -- this only controls what is "
+            "rendered into the request.")
+        llm_layout.addRow(
+            _label("Timestamps in requests:",
+                   "What the model sees of its own history timing. Rendering only -- the "
+                   "stamps are always recorded."),
+            self.timestamps_combo)
+
         self.llm_timeout_spinbox = QSpinBox()
         self.llm_timeout_spinbox.setRange(1, 3600)
         self.llm_timeout_spinbox.setSuffix(" sec")
@@ -727,6 +759,7 @@ class SettingsDialog(QDialog):
         self.config["tool_confirmation"] = self.confirm_combo.currentData()
         self.config["reasoning_effort"] = self.reasoning_effort_combo.currentData()
         self.config["preserve_reasoning"] = self.preserve_reasoning_checkbox.isChecked()
+        self.config["timestamps_in_provider_view"] = self.timestamps_combo.currentData()
         self.config["context_keep_turns"] = self.context_keep_turns_spinbox.value()
         self.config["theme_mode"] = self.theme_mode_combo.currentData()
         self.config["theme_accent"] = self.theme_accent_combo.currentData()
