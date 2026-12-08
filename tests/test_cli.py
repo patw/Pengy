@@ -738,3 +738,60 @@ def test_generator_driver_wires_live_summary_sink_and_launch_events(tmp_cfg, mon
     assert seen[0]["content"] == "done"  # wrong callback attribute previously failed before driving
     out = capsys.readouterr().out
     assert ("retrying in" in out) == (mode == "pretty")
+
+
+# ────────────────────────────────────────────────────────────────────
+# /timestamps — the provider-view rendering mode
+# ────────────────────────────────────────────────────────────────────
+
+class TestTimestampsCommand:
+    """The setting had no control on any surface until v1.17.1; the CLI was the
+    last one, so its behaviour is pinned here."""
+
+    @staticmethod
+    def _cli(cfg: dict) -> "cli_main.PengyCLI":
+        cli = cli_main.PengyCLI(no_save=True)
+        cli.config = dict(cfg)
+        return cli
+
+    def test_bare_command_cycles_through_the_three_modes(self, tmp_cfg, capsys):
+        cli = self._cli({"timestamps_in_provider_view": "off"})
+        seen = []
+        for _ in range(4):
+            cli._cmd_timestamps([])
+            seen.append(cli.config["timestamps_in_provider_view"])
+        assert seen == ["tools", "tools+user", "off", "tools"]
+
+    def test_an_explicit_value_is_stored_and_persisted(self, tmp_cfg):
+        from pengy.core.config import load_config
+
+        cli = self._cli({"timestamps_in_provider_view": "tools"})
+        cli._cmd_timestamps(["tools+user"])
+        assert cli.config["timestamps_in_provider_view"] == "tools+user"
+        assert load_config()["timestamps_in_provider_view"] == "tools+user"
+
+    @pytest.mark.parametrize("alias,expected", [
+        ("none", "off"), ("tool", "tools"), ("user", "tools+user"),
+        ("tool+user", "tools+user"), ("all", "tools+user"),
+    ])
+    def test_shorthand_aliases(self, tmp_cfg, alias, expected):
+        cli = self._cli({"timestamps_in_provider_view": "tools"})
+        cli._cmd_timestamps([alias])
+        assert cli.config["timestamps_in_provider_view"] == expected
+
+    def test_an_unknown_value_is_refused_and_changes_nothing(self, tmp_cfg, capsys):
+        cli = self._cli({"timestamps_in_provider_view": "tools"})
+        cli._cmd_timestamps(["sometimes"])
+        assert cli.config["timestamps_in_provider_view"] == "tools"
+        assert "Unknown value" in capsys.readouterr().out
+
+    def test_an_unknown_stored_value_starts_cycling_from_the_default(self, tmp_cfg):
+        from pengy.core.config import load_config
+
+        cli = self._cli({"timestamps_in_provider_view": "bogus"})
+        cli._cmd_timestamps([])          # proceeds from "tools", not from "bogus"
+        assert load_config()["timestamps_in_provider_view"] == "tools+user"
+
+    def test_config_shows_the_mode(self, tmp_cfg):
+        cli = self._cli({"timestamps_in_provider_view": "tools+user"})
+        cli._cmd_config()

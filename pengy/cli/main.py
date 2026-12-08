@@ -68,7 +68,7 @@ _HISTFILE: Path | None = None
 # Keep in sync with PengyCLI._handle_slash and PengyCLI._cmd_help.
 SLASH_COMMANDS = (
     "/help", "/new", "/show", "/tail", "/rename", "/title", "/clear", "/export",
-    "/yolo", "/config", "/model", "/models", "/list", "/load", "/search", "/baseurl",
+    "/yolo", "/timestamps", "/config", "/model", "/models", "/list", "/load", "/search", "/baseurl",
     "/apikey", "/llm-timeout", "/timeout", "/download-max", "/agent", "/context-keep",
     "/auto-compact", "/system", "/delete", "/attach", "/attachments", "/compact", "/redact",
     "/tasks", "/task", "/queue", "/about", "/quit", "/exit", "/q",
@@ -77,6 +77,7 @@ SLASH_COMMANDS = (
 # Sub-arguments worth completing once the command is typed.
 _SLASH_ARGS = {
     "/yolo": ("all", "safe", "none"),
+    "/timestamps": ("off", "tools", "tools+user"),
     "/auto-compact": ("off", "auto", "262144", "1048576"),
 }
 
@@ -664,6 +665,8 @@ class PengyCLI:
 
         elif cmd == "/yolo":
             self._cmd_yolo(args)
+        elif cmd == "/timestamps":
+            self._cmd_timestamps(args)
 
         elif cmd == "/config":
             self._cmd_config()
@@ -765,6 +768,8 @@ class PengyCLI:
         table.add_row("/agent <string>", "Set the user agent string")
         table.add_row("/context-keep <n>", "Set how many recent turns to keep when compacting")
         table.add_row("/yolo [all|safe|none]", "Set tool confirmation: all (YOLO), safe (read-only), none")
+        table.add_row("/timestamps [off|tools|tools+user]",
+                      "What the model sees of its own history timing (rendering only; no arg cycles)")
         table.add_row("/system [message...]", "Show or set the system message template")
         table.add_row("/auto-compact [off|auto|tokens] [percent]", "Show/set proactive compaction for the selected model; percent is shared")
         table.add_row("/compact", "Compact context by eliding old tool results")
@@ -989,6 +994,40 @@ class PengyCLI:
             f"[green]✓ Tool Confirmation:[/green] [bold]{self._confirm_display()}[/bold]"
         )
 
+    def _cmd_timestamps(self, args: list[str]):
+        """Show or set what timestamps the model sees on its own history.
+
+        Stamps are recorded unconditionally; this setting gates *rendering* only,
+        so "off" loses nothing but the prefixes themselves.
+        """
+        modes = ["off", "tools", "tools+user"]
+        labels = {
+            "off": "off (no prefixes in the request)",
+            "tools": "tool results (default)",
+            "tools+user": "tool results and user messages",
+        }
+        arg = args[0].lower() if args else ""
+        # Accept the documented values, plus the shorthand people type at a prompt.
+        aliases = {"none": "off", "tool": "tools", "user": "tools+user",
+                   "tool+user": "tools+user", "all": "tools+user"}
+        arg = aliases.get(arg, arg)
+        current = self.config.get("timestamps_in_provider_view", "tools")
+        if current not in modes:
+            current = "tools"
+        if arg in modes:
+            current = arg
+        elif not arg:
+            current = modes[(modes.index(current) + 1) % len(modes)]
+        else:
+            self.console.print(
+                "[red]Unknown value.[/red] Use [bold]/timestamps off|tools|tools+user[/bold] "
+                "(no argument cycles)."
+            )
+            return
+        self.config["timestamps_in_provider_view"] = current
+        self._save_config()
+        self.console.print(f"[green]✓ Timestamps in requests:[/green] [bold]{labels[current]}[/bold]")
+
     def _cmd_config(self):
         table = Table(title="Configuration", border_style="dim")
         table.add_column("Setting", style="bold cyan")
@@ -998,6 +1037,8 @@ class PengyCLI:
         table.add_row("Model", self.config.get("model", "—"))
         table.add_row("API Key", "••••" if self.config.get("api_key") else "(not set)")
         table.add_row("Tool Confirmation", self._confirm_display())
+        table.add_row("Timestamps in requests",
+                      self.config.get("timestamps_in_provider_view", "tools"))
         table.add_row("Context keep turns", str(self.config.get("context_keep_turns", 0)))
         table.add_row("LLM Timeout", f"{self.config.get('llm_timeout', 300)}s")
         table.add_row("Tool Timeout", f"{self.config.get('tool_timeout', 300)}s")
