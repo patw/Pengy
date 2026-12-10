@@ -2,6 +2,7 @@
 
 Interactive mode:  pengy-cli
 Single-shot mode:  pengy-cli "What is the capital of France?"
+Piped mode:        printf 'summarise this' | pengy-cli
 """
 
 import argparse
@@ -11,6 +12,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import sys
 import textwrap
 import urllib.request
@@ -358,12 +360,19 @@ def _inject_file_content(path: Path, budget: int) -> str:
 class PengyCLI:
     """Command-line interface for Pengy."""
 
-    def __init__(self, no_save: bool = False):
+    def __init__(self, no_save: bool = False, fresh: bool = False,
+                 resume: bool = False):
         self.config = load_config()
         self.console = Console()
         self.llm_client: LLMClient | None = None
         self.current_chat: dict | None = None
         self._no_save = no_save
+        # Which conversation this run may touch.  --no-save controls the *load*
+        # side as well as the write side now, so it starts from nothing; an
+        # explicit --continue wins over that implied default, which is what
+        # `-c --no-save` (read the last session, dirty nothing) is for.
+        self._resume = resume
+        self._fresh = fresh or (no_save and not resume)
         self._save_warned = False  # report a failed mid-turn save once, not per write
         self._no_user_notice = False  # report the headless-confirmation notice once
         self._output_mode = "pretty"  # pretty | raw | json | silent
@@ -382,12 +391,49 @@ class PengyCLI:
             self._prompts = repl_input.PromptIO()
         return self._prompts
 
+    def _new_chat(self) -> dict:
+        """A chat to work in: on disk normally, in memory when ephemeral.
+
+        ``--no-save`` must leave the store untouched -- including the empty
+        "New Chat" record ``create_chat()`` writes on the way in, which used to
+        survive a no-save run and be resumed by the next one.
+        """
+        if not self._no_save:
+            return create_chat()
+        return {
+            "id": str(uuid.uuid4()),
+            "title": "New Chat",
+            "messages": [],
+            "created_at": datetime.now().isoformat(),
+        }
+
+    def _persist(self, chat: dict) -> None:
+        """Save *chat* unless this run is ephemeral."""
+        if self._no_save:
+            return
+        save_chat(chat)
+
+    def _newest_chat(self) -> dict | None:
+        """The most recent saved chat, or None.
+
+        get_chat() returns None when the index outlived its chat file (e.g.
+        killed mid-write), so callers fall back to a new chat rather than
+        crashing.
+        """
+        chats = load_index()
+        return get_chat(chats[0]["id"]) if chats else None
+
     # ------------------------------------------------------------------
     # entry points
     # ------------------------------------------------------------------
 
-    def run_interactive(self):
-        """Start the interactive REPL."""
+    def run_interactive(self, first_line: str | None = None):
+        """Start the interactive REPL.
+
+        *first_line* runs as the session's first line (``--interactive`` with a
+        prompt on argv), so a scripted ``/command`` session and a one-line
+        question share one entry point.
+        """
         # Startup banner
         self.console.print()
         self.console.print(
@@ -398,11 +444,10 @@ class PengyCLI:
             )
         )
 
-        # Load the most recent chat or create a new one. get_chat() can return
-        # None if the index outlived its chat file (e.g. killed mid-write), in
-        # which case we fall through and start fresh rather than crashing.
-        chats = load_index()
-        self.current_chat = get_chat(chats[0]["id"]) if chats else None
+        # Which conversation to open: the newest, unless --new / --no-save asked
+        # for a fresh one.  An ephemeral run must not even write the empty
+        # record, or there would be something for the next run to resume.
+        self.current_chat = None if self._fresh else self._newest_chat()
         if self.current_chat:
             msgs = self.current_chat.get("messages", [])
             msg_count = len(msgs)
@@ -426,8 +471,11 @@ class PengyCLI:
                 for line in last_preview:
                     self.console.print(f"  {line}")
         else:
-            self.current_chat = create_chat()
-            self.console.print("[dim]New chat created.[/dim]")
+            self.current_chat = self._new_chat()
+            self.console.print(
+                "[dim]New chat (not saved).[/dim]" if self._no_save
+                else "[dim]New chat created.[/dim]"
+            )
 
         self.console.print(
             f"[dim]Model: {self.config.get('model', '?')}  "
@@ -436,6 +484,8 @@ class PengyCLI:
 
         tools.set_sudo_password_provider(self._get_sudo_password)
         try:
+            if first_line:
+                self._run_line(first_line)
             self._repl()
         except (KeyboardInterrupt, EOFError):
             self.console.print("\n[dim]Goodbye![/dim]")
@@ -459,19 +509,25 @@ class PengyCLI:
                 img_placeholders = [f"[Image: {p.name}]" for p in image_paths]
                 display_content = "\n".join(img_placeholders + ([prompt_text] if prompt_text else []))
 
+            # Which conversation this turn belongs to.  A single-shot run starts
+            # a new chat -- it must never inherit one just because a session
+            # happens to exist -- so the only way in is an explicit --continue.
+            chat = self._newest_chat() if self._resume else None
+            if chat is None:
+                if self._resume:
+                    self._print_stderr("Nothing to continue; starting a new chat.")
+                chat = self._new_chat()
             if self._no_save:
-                chat = {
-                    "id": str(uuid.uuid4()),
-                    "title": _truncate(display_content, 50),
-                    "messages": [{"role": "user", "content": display_content}],
-                    "created_at": datetime.now().isoformat(),
-                }
+                # Ephemeral: skip import_image() as well as the chat write --
+                # importing installs derivatives in the attachment store, and
+                # "saves nothing" has to mean nothing.
+                chat["messages"].append({"role": "user", "content": display_content})
             else:
-                chat = create_chat()
-                chat["title"] = _truncate(display_content, 50)
                 refs = [import_image(p, p.name, max_dimension=self.config.get("image_max_dimension", 4096), max_mb=self.config.get("image_max_mb", 4.5), quality=self.config.get("image_quality", 85)) for p in image_paths]
                 chat["messages"].append({"role": "user", "content": prompt_text, "ts": now_ts(), **({"attachments": refs} if refs else {})})
-                save_chat(chat)
+            if chat.get("title") == "New Chat":
+                chat["title"] = _truncate(display_content, 50)
+            self._persist(chat)
 
             messages = self._build_messages(chat, prompt_text,
                                             image_paths=image_paths if image_paths else None)
@@ -642,7 +698,7 @@ class PengyCLI:
             self._cmd_help()
 
         elif cmd == "/new":
-            self.current_chat = create_chat()
+            self.current_chat = self._new_chat()
             self.console.print("[green]✓ New chat created.[/green]")
 
         elif cmd == "/show":
@@ -875,7 +931,7 @@ class PengyCLI:
         old_title = self.current_chat.get("title", "?")
         self.current_chat["title"] = new_title
         self.current_chat["title_source"] = TITLE_SOURCE_USER
-        save_chat(self.current_chat)
+        self._persist(self.current_chat)
         self.console.print(f"[green]✓ Renamed:[/green] [bold]{old_title}[/bold] → [bold]{new_title}[/bold]")
 
     def _cmd_title(self):
@@ -892,7 +948,7 @@ class PengyCLI:
         old_title = self.current_chat.get("title", "?")
         self.current_chat["title"] = new_title
         self.current_chat["title_source"] = TITLE_SOURCE_MODEL
-        save_chat(self.current_chat)
+        self._persist(self.current_chat)
         self.console.print(f"[green]✓ Renamed:[/green] [bold]{escape(old_title)}[/bold] → [bold]{escape(new_title)}[/bold]")
 
     def _cmd_clear(self):
@@ -1220,7 +1276,7 @@ class PengyCLI:
 
         # Save current chat before switching
         if self.current_chat:
-            save_chat(self.current_chat)
+            self._persist(self.current_chat)
 
         loaded = get_chat(chats[idx]["id"])
         if not loaded:
@@ -1299,7 +1355,7 @@ class PengyCLI:
                     f"[dim]Loaded:[/dim] [bold]{self.current_chat['title']}[/bold]"
                 )
             else:
-                self.current_chat = create_chat()
+                self.current_chat = self._new_chat()
                 self.console.print("[dim]New chat created.[/dim]")
 
     def _cmd_baseurl(self, args: list[str]):
@@ -1524,7 +1580,7 @@ class PengyCLI:
             f"[green]✓ Compacted:[/green] elided tool results older than "
             f"{turns} turns. ({old_count} → {new_count} messages)"
         )
-        save_chat(self.current_chat)
+        self._persist(self.current_chat)
 
     def _cmd_redact(self, args: list[str]):
         """Delete the last N raw messages (default 1) from the current chat.
@@ -1555,7 +1611,7 @@ class PengyCLI:
         for _ in range(min(n, before)):
             messages = redact_last_message(messages)
         self.current_chat["messages"] = messages
-        save_chat(self.current_chat)
+        self._persist(self.current_chat)
 
         removed = before - len(messages)
         self.console.print(f"[green]✓ Redacted {removed} message(s).[/green] ({before} → {len(messages)})")
@@ -2287,26 +2343,86 @@ class PengyCLI:
 # entry point
 # ---------------------------------------------------------------------------
 
+def _stdin_kind() -> str:
+    """What stdin is: "terminal", "prompt" (a pipe or redirected file), or "none".
+
+    "none" covers /dev/null, a closed descriptor and a service manager that
+    hands over nothing -- precisely the cases that must not start a REPL nobody
+    can see or answer.
+    """
+    stream = sys.stdin
+    if stream is None:
+        return "none"
+    try:
+        if stream.isatty():
+            return "terminal"
+        mode = os.fstat(stream.fileno()).st_mode
+    except (AttributeError, OSError, ValueError):
+        return "none"
+    return "none" if stat.S_ISCHR(mode) else "prompt"
+
+
+def _read_piped_prompt() -> str:
+    """All of stdin as one single-shot prompt ('' when there is nothing there).
+
+    One turn for the whole pipe.  The REPL reads a line at a time, so a
+    three-line prompt used to become three API calls, each re-sending
+    everything before it.
+    """
+    try:
+        text = sys.stdin.read()
+    except UnicodeDecodeError as exc:
+        print(f"error: the prompt on stdin is not valid UTF-8 ({exc.reason} at "
+              f"byte {exc.start})", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, ValueError) as exc:
+        print(f"error: could not read the prompt from stdin: {exc}", file=sys.stderr)
+        sys.exit(2)
+    return (text or "").rstrip("\n")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Pengy CLI — Chat with LLMs from the command line",
         epilog=(
-            "Use -- to treat all remaining arguments as prompt text. "
-            "Single-shot exit status: 0 success, 2 missing/invalid credentials, "
-            "1 other error (interactive mode always exits 0). Stopped by SIGINT, "
-            "SIGTERM or SIGHUP: the running tool is killed, the chat is saved, "
-            "and the process dies by that signal."
+            "A prompt comes from argv, or from stdin when stdin is a pipe or a "
+            "redirected file; with neither and a terminal, the interactive REPL "
+            "starts. Use -- to treat all remaining arguments as prompt text. "
+            "Single-shot exit status: 0 success, 2 no prompt given or "
+            "missing/invalid credentials, 1 other error (interactive mode always "
+            "exits 0). Stopped by SIGINT, SIGTERM or SIGHUP: the running tool is "
+            "killed, the chat is saved, and the process dies by that signal."
         ),
     )
     parser.add_argument(
         "prompt",
         nargs="*",
-        help="Optional prompt for single-shot mode. If omitted, starts interactive mode.",
+        help="Optional prompt for single-shot mode. If omitted, a prompt is read "
+             "from stdin when stdin is not a terminal; otherwise the interactive "
+             "REPL starts.",
     )
     parser.add_argument(
         "--no-save",
         action="store_true",
-        help="Don't persist single-shot chats to history.",
+        help="Load nothing and save nothing: run in an empty, ephemeral chat.",
+    )
+    parser.add_argument(
+        "-n", "--new",
+        action="store_true",
+        help="Start an empty chat and persist it normally (the programmatic /new).",
+    )
+    parser.add_argument(
+        "-c", "--continue",
+        dest="continues",
+        action="store_true",
+        help="Continue the most recent chat. The only way a non-interactive run "
+             "resumes one.",
+    )
+    parser.add_argument(
+        "-i", "--interactive",
+        action="store_true",
+        help="Force the interactive REPL even when stdin is not a terminal. A "
+             "prompt given on argv runs as the session's first line.",
     )
     parser.add_argument(
         "-v", "--version",
@@ -2344,6 +2460,26 @@ def main():
         _print_version()
         return
 
+    # ── Which mode, and which conversation ───────────────────────────────
+    # Three inputs decide this and none of them used to be announced: argv, the
+    # pipe, and the state flags.  A prompt on stdin makes the run a filter --
+    # one single-shot turn that owns no history -- and a non-terminal stdin with
+    # nothing on it is an error the caller sees, never a REPL nobody can answer.
+    if args.new and args.continues:
+        print("error: --new and --continue cannot be combined", file=sys.stderr)
+        sys.exit(2)
+
+    prompt_text = " ".join(args.prompt) if args.prompt else None
+    piped = False
+    if prompt_text is None and not args.interactive:
+        kind = _stdin_kind()
+        if kind == "prompt":
+            piped = True
+            prompt_text = _read_piped_prompt() or None
+        if prompt_text is None and kind != "terminal":
+            print("error: no prompt given on argv or stdin", file=sys.stderr)
+            sys.exit(2)
+
     # Apply config directory override as early as possible
     if args.config_dir:
         from pengy.core.config import set_config_dir
@@ -2356,7 +2492,14 @@ def main():
 
     show_once()
 
-    cli = PengyCLI(no_save=args.no_save)
+    cli = PengyCLI(
+        # A piped prompt is a harmless one-shot: ephemeral unless the caller
+        # named a state explicitly (--continue / --new), because an explicit
+        # flag is an instruction and the piped default is only a default.
+        no_save=args.no_save or (piped and not (args.continues or args.new)),
+        fresh=args.new,
+        resume=args.continues,
+    )
 
     # In-memory config overrides from CLI flags — never persisted, so a
     # one-shot `--model`/`--system` doesn't rewrite the shared settings.json
@@ -2370,13 +2513,13 @@ def main():
 
     _install_signal_handlers()
     try:
-        if args.prompt:
-            prompt_text = " ".join(args.prompt)
+        if args.interactive or prompt_text is None:
+            # A prompt alongside --interactive runs as the session's first line.
+            cli.run_interactive(first_line=prompt_text)
+        else:
             if args.output:
                 cli._output_mode = args.output
             cli.run_single_shot(prompt_text)
-        else:
-            cli.run_interactive()
     except _Terminated as exc:
         # Interactive mode (single-shot handles its own): the turn, if any,
         # has already been cleaned up and saved on the way out.

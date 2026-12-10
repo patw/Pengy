@@ -1,4 +1,4 @@
-"""Provider-view timestamp tests — design doc §6 (~/Personal/Research/pengy-timestamps.md).
+"""Provider-view timestamp tests — design doc §6 (~/Personal/Research/pengy/reference/2026-12-07-pengy-timestamps.md).
 
 The cache invariant: a stamp rendered from a stored ``ts`` is a pure function
 of stored immutable data, so the provider view is byte-stable and the stamped

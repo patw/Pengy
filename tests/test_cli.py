@@ -359,7 +359,9 @@ class TestRedact:
     def _cli_with_chat(self, messages):
         from pengy.core.chat_manager import create_chat, save_chat
 
-        cli = PengyCLI(no_save=True)
+        # Saving on purpose: these tests assert the edit reached the store, and
+        # --no-save now means nothing is written at all (P2, 2026-12-08).
+        cli = PengyCLI()
         chat = create_chat()
         chat["messages"] = messages
         save_chat(chat)

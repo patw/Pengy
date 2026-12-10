@@ -197,7 +197,9 @@ class TestWebEditChat:
 class TestCliTitle:
     def _cli(self, chat):
         from pengy.cli.main import PengyCLI
-        cli = PengyCLI(no_save=True)
+        # No --no-save here: these tests assert the rename reached the store,
+        # and --no-save now means nothing is written at all (P2, 2026-12-08).
+        cli = PengyCLI()
         cli.current_chat = chat
         return cli
 
@@ -488,7 +490,7 @@ class TestTitleSource:
         from pengy.cli.main import PengyCLI
 
         chat = make_chat()
-        cli = PengyCLI(no_save=True)
+        cli = PengyCLI()
         cli.current_chat = chat
         cli._handle_slash("/title")
         assert get_chat(chat["id"])["title_source"] == "model"
