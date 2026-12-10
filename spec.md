@@ -262,9 +262,11 @@ python -m pengy.cli.main "What is the capital of France?"
 
 ### Invocation: where the prompt comes from
 
-*Conformance: Python is the reference implementation (v1.18.0). The Rust and C++
-CLIs still dispatch on argv alone and keep the old `--no-save` meaning; they are
-expected to follow this contract.*
+*Conformance: all three editions implement this contract (v1.17.1). Python is
+the reference implementation and its `tests/test_cli_invocation.py` drives the
+table end to end; the compiled editions pin the same rows as unit tests
+(`plan_invocation()` in PengyR's `cli/src/main.rs`, `planInvocation()` in
+PengyCPP's `cli/invocation.h`).*
 
 A prompt is read from argv, or from stdin when stdin is a pipe or a redirected
 file. Nothing is inferred from the *absence* of a prompt alone: a non-terminal
