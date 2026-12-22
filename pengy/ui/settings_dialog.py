@@ -137,6 +137,11 @@ class SettingsDialog(QDialog):
         self.show_node_check.setToolTip("Shows e.g. 'Pengy (behopc)'. Useful when the same chats are shared between machines.")
         ui_layout.addRow(_label("Chat labels:", "Shows e.g. 'Pengy (behopc)' as the assistant label. Useful when the same chats are shared between machines."), self.show_node_check)
 
+        self.stream_checkbox = QCheckBox("Stream replies as they arrive")
+        self.stream_checkbox.setChecked(bool(config.get("stream", True)))
+        self.stream_checkbox.setToolTip("When checked, the reply is shown live as the model writes it; completed blocks format as they finish. Uncheck for the classic behaviour: wait for the whole reply, then render it once.")
+        ui_layout.addRow(_label("Streaming:", "When checked, the reply is shown live as the model writes it. Uncheck for the classic all-at-once render."), self.stream_checkbox)
+
         self.bulk_rename_btn = QPushButton("Bulk Rename Chats")
         self.bulk_rename_btn.setToolTip(
             "Generate a new title for every existing chat with the default model.")
@@ -759,6 +764,7 @@ class SettingsDialog(QDialog):
         self.config["tool_confirmation"] = self.confirm_combo.currentData()
         self.config["reasoning_effort"] = self.reasoning_effort_combo.currentData()
         self.config["preserve_reasoning"] = self.preserve_reasoning_checkbox.isChecked()
+        self.config["stream"] = self.stream_checkbox.isChecked()
         self.config["timestamps_in_provider_view"] = self.timestamps_combo.currentData()
         self.config["context_keep_turns"] = self.context_keep_turns_spinbox.value()
         self.config["theme_mode"] = self.theme_mode_combo.currentData()

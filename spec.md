@@ -8,7 +8,7 @@ Pengy is a local-first AI agent application that connects to any OpenAI-compatib
 |-----------|------------|-------------|
 | **Desktop GUI** | `pengy/main.py` | Qt6 three-pane chat with markdown rendering, file attachments, multi-session sidebar |
 | **CLI** | `pengy/cli/main.py` | Terminal REPL with slash commands or single-shot mode for scripting |
-| **Web UI** | `pengy/web/main.py` | Flask server-side-rendered chat; SSE streaming; tool confirmation modals; responsive Bootstrap layout |
+| **Web UI** | `pengy/web/main.py` | Flask server-side-rendered chat; SSE streaming (live replies, tool events); tool confirmation modals; responsive Bootstrap layout |
 
 All three write to the same `~/.config/pengy/` directory — settings and chat history are shared.
 
@@ -49,7 +49,7 @@ and default system message are.
 - **GUI Framework:** PySide6 (LGPL)
 - **CLI Framework:** `rich` (tables, panels, markdown rendering, prompts)
 - **Web Framework:** Flask (threaded dev server; SSE streaming responses)
-- **LLM Client:** `openai` Python SDK (non-streaming)
+- **LLM Client:** `openai` Python SDK (streamed by default; non-streaming via `stream: false`)
 - **Markdown Rendering:** `markdown` + `pygments` (syntax highlighting, desktop + web); `rich.markdown` (CLI)
 - **Web UI:** Bootstrap 5.3 (responsive layout, light/dark via `data-bs-theme`, offcanvas sidebar)
 - **Web Search:** `ddgs` (DuckDuckGo)
@@ -118,7 +118,8 @@ Pure Python — no Qt or terminal dependencies. Shared by both GUI and CLI.
 | `config.py` | Load/save `~/.config/pengy/settings.json` with default merging; `render_system_message()` fills `{date}`, `{username}`, `{hostname}`, `{osinfo}` placeholders at call time |
 | `chat_manager.py` | Per-chat CRUD and a derived history index under `~/.config/pengy/chats/`; imports legacy `chats.json` as a compatibility seed |
 | `attachments.py` | Durable content-addressed image attachment references, source objects, display derivatives, and provider-message resolution |
-| `llm_client.py` | `LLMClient.chat()` — a Python generator that yields `tool_request`, `assistant_tool_calls`, `tool_result`, or `final_response` dicts. Callers `.send()` confirmation dicts back into the generator to resume after tool calls |
+| `llm_client.py` | `LLMClient.chat()` — a Python generator that yields `tool_request`, `assistant_tool_calls`, `tool_result`, or `final_response` dicts (plus `delta` / `reasoning_delta` view events and `stream_reset` when streaming). Callers `.send()` confirmation dicts back into the generator to resume after tool calls |
+| `stream_markdown.py` | `stream_markdown_prefix(text)` — the settled-block boundary rule shared by the desktop, CLI and web live renderers |
 | `tools.py` | 16 OpenAI function-calling tool schemas (`TOOLS`; 17 on Windows) and `execute_tool(name, arguments)`. Also manages `_sudo_password_provider` (callback set by UI or CLI) and `_tool_timeout` |
 | `tool_args.py` | Validates and coerces every tool call's arguments against its schema before dispatch (see "Tools") |
 | `chat_title.py` | One tool-free completion that titles a chat from its user/assistant text (Edit Chat, `/title`, Bulk Rename) |
@@ -227,6 +228,7 @@ when final text is empty. Existing cumulative `chat.usage` remains separate.
 - **Assistant messages:** bold dark-green "Assistant 🤖" label, HTML-rendered markdown
 - **Tool calls:** a collapsible card per call — `▶ Tool: <name> [<args, truncated to 60 chars>]`, with *(running…)* until the result arrives or *(declined)*; click to show the arguments and output
 - **Reasoning:** a collapsible card above the assistant message when the model returned reasoning
+- **Live streaming (default):** the reply paints into the live bubble as the model writes — settled markdown blocks render as markdown, the growing tail as plain text; live reasoning uses the reasoning card, expanded while thinking and auto-collapsed once answer text starts; `final_response` replaces the bubble in one markdown render
 - **Notice / error cards:** harness messages (context recovery, failed turns) on their own surface, never labelled as the assistant
 - Syntax-highlighted code blocks (Pygments; the theme's style — friendly in light, monokai in dark)
 - Follows new output by default and stays on the last line as it arrives. Scrolling back (wheel, keyboard, scrollbar) holds the reading position, and coming back to the bottom resumes following. Intent comes from real input events only — the view re-rendering itself must never flip the mode — and the position held is a document position, not a pixel offset, so output growing below it (or an image finishing its load above it) does not drag the view. A scrollbar drag defers re-rendering until the thumb is released. A search jump (see "Chat Search") marks the hit messages and holds position until the next send
@@ -397,6 +399,7 @@ Built on `rich`:
 - **Config display:** `rich.Table` with setting/value columns
 - **Sudo password:** `Prompt.ask(..., password=True)` — masked input
 - **"Thinking…" indicator:** Overwritten with `\r` so the cursor sits on the same line
+- **Live streaming (interactive terminal only):** deltas paint into a `rich` `Live` region — settled markdown blocks rendered as `Markdown`, the growing tail as plain text, reasoning dim under "Thinking…" while there is no answer yet — and the round ends by replacing the region with the same `Panel(Markdown(...))` the batch path prints (final answer and tool-call preamble are not printed twice). `--output json|raw|silent` and piped runs stay batched
 
 ---
 
@@ -446,11 +449,16 @@ pengy-web --host 0.0.0.0 --port 8080
 | Assistant | Left-aligned bubble, full markdown + syntax highlighting (Pygments `friendly` in light, `monokai` in dark; see "Rendering model output in the web UIs" for what is never rendered as markup) |
 | Tool request | Collapsed accordion card with amber left border; click header to expand args |
 | Tool result | Injected into card body on completion; green border = done, red = declined |
+| Reasoning | Collapsible card with a first-line preview, collapsed by default (same collapse pattern as tool cards); live streaming shows it expanded until answer text starts |
 | Thinking | Spinner with "Thinking…" text, removed when response arrives |
+
+While streaming (default), the worker's `delta` events paint a live bubble: a committed-markdown element (server-rendered HTML for the settled prefix, sent only when it changed) plus a plain-text growing tail, and a dim reasoning card while there is no answer text yet. `final_response` replaces the live bubble with the finished message (which carries the collapsed reasoning card in its `html` when the message has `reasoning_content`). `assistant_message`, `tool_request`, `question_request`, `stream_reset` and `error` clear the live bubble.
 
 ### WebWorker
 
 `WebWorker` mirrors the GUI's `ChatWorker` pattern. It drives `LLMClient.chat()` in a daemon thread and communicates with the SSE endpoint via a `queue.Queue`. For tool confirmation it blocks on a `threading.Event` until the browser POSTs `/confirm`. For sudo it blocks similarly until the browser POSTs `/sudo`.
+
+When streaming, it forwards the `delta` / `reasoning_delta` / `stream_reset` events onto the SSE log too, rendering the settled-block prefix to HTML (`_render_md`) as it grows. Every `delta` is self-contained state — the current tail plus the committed HTML when it changed — so a browser that reconnects mid-reply rebuilds the live bubble from whichever event it lands on, with no delta replay math.
 
 The worker remains in the `_workers` dict until the SSE endpoint has drained its event queue, preventing a race condition where fast failures (e.g. bad API key) would be lost before the browser's SSE connection opened.
 
@@ -486,11 +494,14 @@ The worker remains in the `_workers` dict until the SSE endpoint has drained its
 
 | Type | Payload | Browser action |
 |------|---------|---------------|
-| `assistant_message` | `html` | Append the narration the model wrote alongside its tool calls |
+| `assistant_message` | `html` | Append the narration the model wrote alongside its tool calls (includes the collapsed reasoning card when the message carries reasoning) |
 | `tool_request` | `name`, `args`, `auto_approved` | Append tool card; if not auto-approved, show confirmation modal |
 | `question_request` | `questions` | Show the `ask_user_question` card/modal |
 | `tool_result` | `content`, `declined` | Update tool card body and badge |
-| `final_response` | `html`, `usage`, `cumulative_usage` | Append assistant bubble; update the navbar token count |
+| `delta` | `tail`, plus `html` only when the settled-block HTML changed | Update the live assistant bubble: committed markdown HTML + plain growing tail |
+| `reasoning_delta` | `text` | Append live thinking to the live reasoning card; hidden once answer text starts |
+| `stream_reset` | `message` | Discard the live bubble (mid-reply drop before the one retry); show a notice |
+| `final_response` | `html`, `usage`, `cumulative_usage` | Replace any live bubble with the assistant bubble; update the navbar token count |
 | `retrying` / `request_started` / `context_compacted` | reason, delay, attempt / — / message | Status line during backoff; notice card on compaction |
 | `notice` | `message` | Harness notice card (never an assistant bubble) |
 | `stream_rotate` | — | Server is cycling the SSE connection; reconnect with the cursor |
@@ -556,6 +567,7 @@ Browser shows Bootstrap modal (tool name + args JSON)
 | `tool_confirmation` | string | `"none"` | Tool confirmation mode: `"all"` (YOLO — skip all confirmations), `"safe"` (auto-approve read-only tools; confirm write/execute), `"none"` (confirm every tool) |
 | `reasoning_effort` | string | `""` | Passed as `reasoning_effort` on API calls when set: `none`/`low`/`medium`/`high`/`xhigh`/`max` (legacy raw `minimal` remains readable) (`""` = provider default) |
 | `preserve_reasoning` | bool | `false` | Keep reasoning fields (`reasoning_content`, `reasoning`, `reasoning_details`) on assistant messages sent back to the API |
+| `stream` | bool | `true` | Python frontends: request a streamed completion and show the reply live as it arrives (settled markdown blocks format as they complete; the CLI's Live region and the web SSE stream do the same as the Qt view). `false` restores the classic all-at-once render. The persisted message is identical either way |
 | `context_keep_turns` | int | `0` | Number of recent turns whose tool results are kept; older ones are elided to `[tool output from earlier turn elided]`. 0 = keep all. |
 | `attachment_context_keep_turns` | int | `4` | Recent turns whose durable image attachments are resolved into provider requests; `0` sends no historical attachments. |
 | `auto_context_recovery` | bool | `true` | Recover from a context-overflow error by summarising older turns into a checkpoint (see "Context-overflow recovery") |
@@ -838,7 +850,7 @@ User message appended to chat view and message history
 System message rendered (templates filled) and prepended
        │
        ▼
-LLM API call (non-streaming, full response at once)
+LLM API call (streamed by default; stream: false = one full response)
        │
        ├── No tool calls → render final response → save chat
        │
@@ -863,7 +875,8 @@ are free choices; the rules below are not.
 
 Every request sends the full message list, the complete tool schema array, and `tool_choice: "auto"`.
 `reasoning_effort` is included **only** when the setting is a non-empty string (sending `""`
-is an error on some providers). The HTTP timeout is `llm_timeout` seconds.
+is an error on some providers). The HTTP timeout is `llm_timeout` seconds — total wall clock
+per attempt for a batch request, the longest silence between chunks for a streamed one.
 
 The system message is never stored in the chat. It is rendered (templates filled) and prepended
 to a copy of the message list at request time, so `{date}` is always current.
@@ -895,6 +908,55 @@ implementation does this in `clean_dangling_tool_calls()`:
 
 Synthesizing rather than deleting matters: deleting the assistant message would erase the model's
 own record of what it tried to do, and the user's transcript would silently lose a turn.
+
+### Streaming transport (v1.18.0)
+
+*Conformance: **required for the Python edition**; the Rust and C++ editions still
+send batch requests.*
+
+`stream: true` (the default — `DEFAULTS["stream"]`) requests a server-sent-events
+completion: `stream=true` with `stream_options={"include_usage": true}` (an endpoint that
+rejects `stream_options` with a 400 is retried once without it). The transport changes
+nothing about the conversation: the chunk stream is reassembled into the ordinary
+completion shape (content, `reasoning_content` / `reasoning_details`, tool-call fragments
+keyed by index, `finish_reason`, usage), and everything downstream — the length/context
+checks, the tool loop, the retry policy, persistence — runs the non-streaming code path
+unchanged. `stream: false` restores batch requests exactly.
+
+**Deltas are view events, never state.** `LLMClient.chat()` emits two extra events while
+the stream is read — `delta` (answer text) and `reasoning_delta` (live thinking) —
+coalesced into one 64-character / 0.05-second run from a shared pending queue that keeps
+arrival order. Only the assembled `final_response` / `assistant_tool_calls` events are
+persisted; a partial reply is never written to the chat, never executed as a tool call,
+and never sent back to the provider. Tool-call names and argument fragments are buffered
+until the stream ends and the call parses.
+
+**Mid-stream failure policy.** A failure *before* the first delta was shown is an ordinary
+failure: the outer retry machinery retries it invisibly, exactly like batch. A failure
+*after* deltas were shown discards the partial answer — a `stream_reset` event, and the
+frontends clear their live bubble — resets the HTTP client, and retries **once** on a
+fresh connection. If that retry drops mid-reply too (or a non-retryable error hits after
+a delta), the turn fails with `StreamInterruptedError`; the partial stays visible to the
+user labelled as not saved, and nothing partial is persisted.
+
+**Frontends render by settled blocks.** `pengy/core/stream_markdown.py::stream_markdown_prefix(text)`
+returns the length of the longest prefix that can no longer change: a block settles at a
+blank line outside a fenced code block, at a closing fence line, or at the end of an ATX
+heading line. Settled blocks are parsed as markdown once and cached; the growing tail
+renders as escaped plain text — a half-typed construct (open fence, `**half a bold span`,
+a table header without its separator) is never shown formatted. That is the rule that
+keeps a live reply from flashing. Live reasoning uses the ordinary collapsible reasoning
+card, expanded while it is being generated and auto-collapsed once answer text starts
+(a manual click on the card overrides the auto state for the rest of the turn). On
+`final_response` the live bubble is replaced by the finished message in one markdown
+render.
+
+**Per frontend:** the desktop buffers deltas and repaints on a 120 ms timer (≤ ~8
+renders/s); the CLI uses this only when output is `pretty` on a TTY — `--output
+json|raw|silent` and piped runs stay batched — and its `rich` `Live` region is replaced
+by the same final `Panel` the batch path prints; the web worker adds state-based `delta`
+(`tail`, plus `html` only when the settled prefix changed) and `reasoning_delta` SSE
+events, so a reconnecting browser rebuilds the live bubble from any single event.
 
 ### Persistence
 
@@ -940,8 +1002,9 @@ total). Explicit context-limit failures instead use the separate reduction polic
 Other errors propagate immediately.
 
 **Provider and transport timeouts get their own, smaller budget.** A timeout is the failure
-that usually means the endpoint was *busy*, not that the request was wrong, and the request is
-non-streaming — `llm_timeout` is total wall clock per attempt. Three shapes are retried:
+that usually means the endpoint was *busy*, not that the request was wrong. `llm_timeout`
+bounds the request: total wall clock per attempt in batch mode, the longest silence between
+chunks when streaming. Three shapes are retried:
 HTTP **408** (Request Timeout), HTTP **504** (Gateway Timeout, a proxy answering for an
 upstream that ran out of time), and the SDK's own deadline (`APITimeoutError`, which carries
 no HTTP status). Up to `_MAX_TIMEOUT_RETRIES = 3` retries per request — deliberately below 5,
@@ -1074,7 +1137,7 @@ Five tabs:
 
 | Tab | Fields |
 |-----|--------|
-| **UI** | UI Scale (75–200%, takes effect on relaunch); Theme mode (System / Light / Dark); Accent color (Default / Blue / Teal / Green / Orange / Red / Pink / Purple); **Bulk Rename Chats** (warning with a "rename all again" checkbox, then a progress dialog; see `title_source`) |
+| **UI** | UI Scale (75–200%, takes effect on relaunch); Theme mode (System / Light / Dark); Accent color (Default / Blue / Teal / Green / Orange / Red / Pink / Purple); **Stream replies as they arrive** (streaming on/off, default on); **Bulk Rename Chats** (warning with a "rename all again" checkbox, then a progress dialog; see `title_source`) |
 | **LLM** | Base URL; API Key (masked, stored in settings.json); Model (editable combo, **Fetch** calls `GET /v1/models`); System Message (`{date}`, `{username}`, … templates); Reasoning effort; Preserve reasoning; LLM timeout; Proactive compaction (mode and window for the selected model, threshold for all) |
 | **Tools** | Tool Confirmation (YOLO / Safe / None); Keep tool results (turns, 0 = all); Tool timeout (s, -1 = none); Max tool output (chars); Max download (MB); User Agent |
 | **Extras** | Skills folder (Browse…), Install Skills, Add to System Message, Open Folder, Browse BotSkills — all local operations, none invokes the LLM |
@@ -1125,12 +1188,20 @@ pip install "pengy[gui]"     # + Qt desktop GUI
 
 *Conformance: **mixed**. These record why the reference implementation chose what it did. Where a
 decision states an invariant (message ordering, per-run isolation, transactional edits) it is
-required; where it states a preference (non-streaming, Qt, single-threaded CLI) you may diverge —
+required; where it states a preference (Qt, single-threaded CLI, …) you may diverge —
 but read the reasoning first, because most of these were paid for with a bug.*
 
 **Generator protocol for tool flow:** `LLMClient.chat()` is a Python generator that yields tool request / result / final response dicts. This allows both the GUI (via QThread + threading.Event) and the CLI (synchronous) to drive the same core with different concurrency models. The generator pauses on `yield` during tool confirmation, and resumes when the caller `.send()`s a confirmation dict.
 
-**Non-streaming:** The OpenAI client uses `chat.completions.create` (no `stream=True`). Full responses render at once. This simplifies the architecture (no incremental state management) and is acceptable because tool call round-trips dominate latency for agentic workflows.
+**Streaming by default, batch as fallback (v1.18.0):** The OpenAI client requests a streamed
+completion by default (`stream: true`). The founding 1.0 design was deliberately batched — full
+responses at once, no incremental state — and that reasoning is still honoured: deltas are
+**view events only** (never persisted, never executed, never sent back), the stream is
+reassembled into the ordinary completion shape, and every check, retry and persistence path
+runs the batch code unchanged. The incremental state lives in the frontends' live bubble,
+never in chat history. `stream: false` restores batch requests exactly. The transport is a
+setting because some proxies mishandle server-sent events; the batch path remains the
+known-good fallback. (See "Streaming transport" under LLM Loop Contract.)
 
 **System message templating at send time:** Templates are resolved fresh on every send so `{date}` is always accurate regardless of when the config was saved.
 

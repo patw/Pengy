@@ -56,6 +56,27 @@ class _TabSession:
     # Messages typed while this tab's turn was running. Memory only: a message
     # that was never sent must not appear in chats.json as if it had been.
     queue: MessageQueue = field(default_factory=MessageQueue)
+    # Live streaming: received but not yet painted, and whether the flush timer
+    # is armed. View state only -- never read by persistence.
+    stream_pending: str = ""
+    stream_reasoning_pending: str = ""
+    stream_flush_scheduled: bool = False
+
+
+# ~8 repaints/s ceiling for live streaming (deltas buffer between flushes).
+_STREAM_FLUSH_MS = 120
+
+
+def _end_stream(session: _TabSession) -> None:
+    """Disarm the stream clock and forget unflushed text.
+
+    Called at every stream-ending transition: the final markdown render (or
+    the error card) supersedes pending deltas, so painting them first would
+    show one frame of text that is about to be replaced.
+    """
+    session.stream_pending = ""
+    session.stream_reasoning_pending = ""
+    session.stream_flush_scheduled = False
 
 
 class MainWindow(QMainWindow):
@@ -911,6 +932,7 @@ class MainWindow(QMainWindow):
             model=self._model_for_session(session),
             recovery_options={"chat_id": chat_id, **recovery_options(self.config)},
             timestamps_in_provider_view=self.config.get("timestamps_in_provider_view", "tools"),
+            stream=bool(self.config.get("stream", DEFAULTS["stream"])),
         )
         thread = QThread()
         worker.moveToThread(thread)
@@ -957,7 +979,11 @@ class MainWindow(QMainWindow):
         # events and a failed turn leaves the display untouched.
         self._update_live_tokens(session, response)
 
-        if response["type"] == "final_response":
+        if response["type"] in ("delta", "reasoning_delta"):
+            self._on_stream_delta(session, response)
+        elif response["type"] == "stream_reset":
+            self._on_stream_reset(session, response)
+        elif response["type"] == "final_response":
             self._handle_final_response(session, response)
         elif response["type"] == "context_compacted":
             # A harness notice, not an assistant turn: render it in its own
@@ -1020,12 +1046,16 @@ class MainWindow(QMainWindow):
             # persisted and shows on reload, so it has to render live too —
             # before the tool cards, which is the order it was written in.
             preamble = (response["message"].get("content") or "").strip()
+            _end_stream(session)
+            had_live = session.chat_view.stream_discard(render=False)
             if preamble:
                 session.chat_view.append_message(
                     "assistant", preamble,
                     reasoning_content=response["message"].get("reasoning_content"),
                     source=len(session.chat["messages"]),
                 )
+            elif had_live:
+                session.chat_view.render_now()
             session.chat["messages"].append(response["message"])
             save_chat(session.chat)
         elif response["type"] == "question_result":
@@ -1062,6 +1092,18 @@ class MainWindow(QMainWindow):
         session = self._tab_for_chat(chat_id)
         if not session:
             return
+        # A partial streamed reply is salvageable on screen but it is NOT an
+        # answer: keep the bubble, label it, and persist nothing (a failed turn
+        # never reaches _handle_final_response).
+        pending, session.stream_pending = session.stream_pending, ""
+        reasoning, session.stream_reasoning_pending = session.stream_reasoning_pending, ""
+        session.stream_flush_scheduled = False
+        if reasoning:
+            session.chat_view.stream_append_reasoning(reasoning, render=False)
+        if pending:
+            session.chat_view.stream_append(pending, render=False)
+        session.chat_view.stream_mark_incomplete(
+            "Incomplete — the reply was cut off and was not saved.")
         session.chat_view.append_message("error", f"Error: {error_msg}")
         # The run died mid-turn: the last assistant message may hold tool_calls
         # with no result behind them, which 400s on the next request.
@@ -1148,6 +1190,18 @@ class MainWindow(QMainWindow):
 
         session.worker = None
         session.worker_thread = None
+        # A live streaming bubble belongs to the worker that was filling it.
+        # Abandoned mid-stream (Stop, tab closed, worker replaced) it becomes a
+        # labelled partial: never extended by a later turn, never persisted.
+        pending, session.stream_pending = session.stream_pending, ""
+        reasoning, session.stream_reasoning_pending = session.stream_reasoning_pending, ""
+        session.stream_flush_scheduled = False
+        if reasoning:
+            session.chat_view.stream_append_reasoning(reasoning, render=False)
+        if pending:
+            session.chat_view.stream_append(pending, render=False)
+        session.chat_view.stream_mark_incomplete(
+            "Interrupted — partial reply, not saved.")
 
     def _reap_abandoned_workers(self):
         """Drop references to abandoned threads that have finished."""
@@ -1351,9 +1405,55 @@ class MainWindow(QMainWindow):
         if session is self._tab_for_chat(self.active_chat_id):
             self.chat_history.update_token_usage(prompt, completion)
 
+    # ── live streaming (transient view state; nothing is persisted) ───
+    # Text and reasoning deltas arrive as `delta` / `reasoning_delta` events.
+    # They are buffered here and painted on a timer: at local-model speeds
+    # repainting the QTextBrowser once per token is the churn that made the
+    # last streaming attempt flash. ChatView renders the live bubble
+    # incrementally (settled blocks as markdown, tail plain text; live
+    # reasoning in its collapsible card); the persisted message is still
+    # written by _handle_final_response, exactly as in batch mode.
+
+    def _on_stream_delta(self, session: _TabSession, response: dict):
+        text = response.get("text", "")
+        if not text:
+            return
+        if response.get("type") == "reasoning_delta":
+            session.stream_reasoning_pending += text
+        else:
+            session.stream_pending += text
+        if session.stream_flush_scheduled:
+            return
+        session.stream_flush_scheduled = True
+        QTimer.singleShot(_STREAM_FLUSH_MS,
+                          lambda s=session: self._flush_stream(s))
+
+    def _flush_stream(self, session: _TabSession):
+        session.stream_flush_scheduled = False
+        reasoning, session.stream_reasoning_pending = session.stream_reasoning_pending, ""
+        text, session.stream_pending = session.stream_pending, ""
+        if reasoning:
+            session.chat_view.stream_append_reasoning(reasoning, render=not text)
+        if text:
+            session.chat_view.stream_append(text)
+
+    def _on_stream_reset(self, session: _TabSession, response: dict):
+        """A mid-reply drop: the partial answer is discarded before the one
+        retry. The live bubble goes away and a notice card says why, so the
+        rollback reads as a deliberate status change rather than a glitch."""
+        _end_stream(session)
+        session.chat_view.stream_discard(render=False)
+        session.chat_view.append_message(
+            "notice", response.get("message")
+            or "Connection dropped mid-reply — partial answer discarded, retrying once.")
+
     def _handle_final_response(self, session: _TabSession, response: dict):
         """Handle the final text response from the LLM."""
         content = response.get("content", "")
+        # The live bubble was view-only; the persisted answer below replaces it
+        # in ONE markdown render. Pending deltas are superseded by `content`.
+        _end_stream(session)
+        session.chat_view.stream_discard(render=False)
 
         # Accumulate into chat["usage"] rather than overwrite: LLMClient.chat()
         # reports usage per turn, and this label is more useful as "how much

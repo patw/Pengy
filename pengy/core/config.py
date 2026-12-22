@@ -78,6 +78,12 @@ DEFAULTS = {
     "timestamps_in_provider_view": "tools",
     "reasoning_effort": "",  # "" (provider default) | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
     "preserve_reasoning": False,
+    # Live streaming for the Python frontends: text deltas paint as the model
+    # writes, settled markdown blocks format as they complete, and the
+    # persisted message is identical either way. On by default; turn it off
+    # for the classic render (whole reply at once) -- some proxies mishandle
+    # server-sent events, and the batch path is the known-good transport.
+    "stream": True,
     "context_keep_turns": 0,
     "auto_context_recovery": True,
     "recovery_keep_turns": 3,

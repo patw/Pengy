@@ -40,6 +40,14 @@ class _StubHandler(BaseHTTPRequestHandler):
             payload = server.responses.pop(0)
             status = 200
 
+        if status == 200 and body.get("stream") and payload.get("choices"):
+            # A streamed request: replay the canned completion as SSE chunks.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write("".join(_sse_frames(payload)).encode())
+            return
+
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -49,6 +57,39 @@ class _StubHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):  # silence request logging
         pass
+
+
+def _sse_frames(response: dict) -> list[str]:
+    """A canned chat-completion response replayed as SSE chunk frames."""
+    choice = (response.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+
+    def frame(delta, finish_reason=None, usage=None) -> str:
+        chunk = {"id": "cmpl-stub", "object": "chat.completion.chunk",
+                 "created": 1700000000, "model": "stub-model",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]
+                 if usage is None else [], "usage": usage}
+        return f"data: {json.dumps(chunk)}\n\n"
+
+    frames = []
+    if msg.get("reasoning_content"):
+        frames.append(frame({"role": "assistant", "reasoning_content": msg["reasoning_content"]}))
+    content = msg.get("content") or ""
+    for i in range(0, len(content), 4):
+        delta = {"content": content[i:i + 4]}
+        if not frames:
+            delta["role"] = "assistant"
+        frames.append(frame(delta))
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        frames.append(frame({"tool_calls": [{
+            "index": 0, "id": tc.get("id"), "type": tc.get("type", "function"),
+            "function": {"name": fn.get("name"), "arguments": fn.get("arguments", "")}}]}))
+    frames.append(frame({}, finish_reason=choice.get("finish_reason", "stop")))
+    if response.get("usage"):
+        frames.append(frame({}, usage=response["usage"]))
+    frames.append("data: [DONE]\n\n")
+    return frames
 
 
 class StubLLMServer:

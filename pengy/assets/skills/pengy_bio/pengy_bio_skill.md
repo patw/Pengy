@@ -12,7 +12,7 @@
 **Language:** Python 3.11+  
 **GUI Framework:** PySide6 (Qt6)  
 **CLI Framework:** rich  
-**LLM Client:** OpenAI SDK (non-streaming)  
+**LLM Client:** OpenAI SDK (streamed by default; `stream: false` = batch)  
 
 *This file ships with all three editions. It documents the Python edition; the
 Rust (`PengyR`) and C++ (`PengyCPP`) ports expose the same three interfaces and
@@ -143,7 +143,7 @@ agent pool** — good for:
 
 ## Key Design Decisions
 
-- **Non-streaming** — full responses render at once (tool call round-trips dominate latency anyway)
+- **Streaming by default (v1.18.0)** — replies stream live across the GUI, CLI and web: settled markdown blocks format as they complete, and the model's thinking streams in the collapsible reasoning card. Deltas are view events only — the stream is reassembled into the ordinary completion, so chat history, tools and persistence behave exactly as in batch mode. `stream: false` restores the classic all-at-once render.
 - **Generator protocol** — `LLMClient.chat()` is a Python generator, allowing both GUI (QThread + threading.Event) and CLI (synchronous) to drive the same core
 - **System message prepended per request** — not stored in chat history, so `{date}` is always fresh
 - **sudo via `-S`** — specifically detects `sudo` in bash commands, prompts for password, passes via stdin. Password cached per session.

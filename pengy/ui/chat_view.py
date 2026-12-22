@@ -21,6 +21,7 @@ from pygments.formatters import HtmlFormatter
 
 from pengy.ui.theme import chat_font, get_theme
 from pengy.core.config import DEFAULTS as _CONFIG_DEFAULTS
+from pengy.core.stream_markdown import stream_markdown_prefix as _stream_markdown_prefix
 
 
 def _default_role_labels() -> tuple[str, str]:
@@ -74,6 +75,7 @@ img {{ max-width: 600px; }}
 .tool-pre {{ background-color:{theme['tool_arg_bg']}; color:{theme['code_fg']}; padding:4px; margin:2px 0; font-size:0.9em; }}
 .code-pre {{ background-color:{theme['code_bg']}; color:{theme['code_fg']}; padding:10px; margin:6px 0; }}
 .muted {{ color:{theme['muted']}; }}
+.stream-incomplete {{ color:{theme['muted']}; font-size:0.85em; margin-top:4px; }}
 .declined {{ color:{theme['danger']}; }}
 .reasoning-card {{ border:1px solid {theme['reasoning_border']}; padding:6px 10px; margin:6px 0; background-color:{theme['reasoning_bg']}; }}
 .reasoning-link {{ color:{theme['reasoning_fg']}; text-decoration:none; font-weight:bold; }}
@@ -192,6 +194,14 @@ class ChatView(QTextBrowser):
         # One reusable parser; constructing a fresh Markdown() per message is
         # ~6x slower and this method is called for every message on every render.
         self._md = markdown.Markdown(extensions=self.md_extensions)
+        # Settled markdown of the live streaming bubble: rendered once per
+        # block, reused while only the growing tail changes.
+        self._stream_committed_text = ""
+        self._stream_committed_html = ""
+        # Live reasoning card state: None = auto (expanded while the model
+        # thinks, collapsed once answer text starts), or "expanded"/"collapsed"
+        # after a manual click. Bubble-scoped; reset when the bubble ends.
+        self._stream_reasoning_state: str | None = None
         # Cache the Pygments HtmlFormatter (depends only on theme, not code).
         # Recreating it per code block was wasteful — it runs for every code
         # block in every message on every render.
@@ -404,18 +414,36 @@ class ChatView(QTextBrowser):
                 self._render()
                 return
             if anchor.startswith("reasoning://"):
-                idx = int(anchor[len("reasoning://"):])
-                if idx in self._expanded_reasoning:
-                    self._expanded_reasoning.discard(idx)
-                else:
-                    self._expanded_reasoning.add(idx)
-                self._invalidate(idx)
-                self._render()
+                self._toggle_reasoning(int(anchor[len("reasoning://"):]))
                 return
             if anchor.startswith(("http://", "https://")):
                 QDesktopServices.openUrl(QUrl(anchor))
                 return
         super().mousePressEvent(event)
+
+    def _toggle_reasoning(self, idx: int):
+        """Toggle a reasoning card, remembering the click.
+
+        For the live streaming bubble the card is auto-expanded while the
+        model is thinking and auto-collapses when the answer text starts; a
+        click is a manual choice and overrides the auto state for the rest of
+        the turn.
+        """
+        if not (0 <= idx < len(self._messages)):
+            return
+        msg = self._messages[idx]
+        if msg.get("streaming"):
+            if self._stream_reasoning_state is None:
+                current = not msg.get("content")
+            else:
+                current = self._stream_reasoning_state == "expanded"
+            self._stream_reasoning_state = "collapsed" if current else "expanded"
+        elif idx in self._expanded_reasoning:
+            self._expanded_reasoning.discard(idx)
+        else:
+            self._expanded_reasoning.add(idx)
+        self._invalidate(idx)
+        self._render()
 
     def append_message(self, role: str, content, *, reasoning_content: str = None,
                        render: bool = True, source: int | None = None):
@@ -470,6 +498,108 @@ class ChatView(QTextBrowser):
                 self._html_cache.append(None)
         if render:
             self._render()
+
+    # ── live streaming (transient view state; never persisted) ────────
+    # The bubble lives in _messages like any other card so the per-message
+    # HTML cache, the follow-the-feed scroll logic and search-hit handling all
+    # keep working; what marks it is "streaming": True. Only the live bubble
+    # is re-rendered per delta (the cache makes every other message free).
+
+    def _stream_index(self) -> int:
+        """Index of the live streaming bubble, or -1 if none is in progress.
+
+        A bubble marked ``incomplete`` is finished history for the view (a
+        failed or stopped partial reply) and is never extended again.
+        """
+        for i in range(len(self._messages) - 1, -1, -1):
+            msg = self._messages[i]
+            if msg.get("streaming") and not msg.get("incomplete"):
+                return i
+        return -1
+
+    def stream_append(self, text: str, render: bool = True):
+        """Append live text to the in-progress assistant bubble.
+
+        Rendered incrementally (see _render_msg): settled blocks as markdown,
+        the growing tail as plain text; the finished message replaces this
+        bubble in one render.
+        """
+        if not text:
+            return
+        idx = self._stream_index()
+        if idx < 0:
+            self._messages.append({"role": "assistant", "streaming": True,
+                                   "content": text})
+            self._html_cache.append(None)
+            self._stream_reasoning_state = None
+        else:
+            self._messages[idx]["content"] += text
+            self._invalidate(idx)
+        if render:
+            self._render()
+
+    def stream_append_reasoning(self, text: str, render: bool = True):
+        """Append live reasoning text to the in-progress bubble.
+
+        Shown inside the ordinary collapsible reasoning card (see
+        _render_reasoning_block): expanded while the model is still thinking,
+        auto-collapsed once answer text starts.
+        """
+        if not text:
+            return
+        idx = self._stream_index()
+        if idx < 0:
+            self._messages.append({"role": "assistant", "streaming": True,
+                                   "content": ""})
+            self._html_cache.append(None)
+            self._stream_reasoning_state = None
+            idx = len(self._messages) - 1
+        msg = self._messages[idx]
+        msg["reasoning_content"] = msg.get("reasoning_content", "") + text
+        self._invalidate(idx)
+        if render:
+            self._render()
+
+    def stream_discard(self, render: bool = True) -> bool:
+        """Remove the live bubble (a mid-reply retry discards the partial
+        answer). Returns False when there was nothing to discard."""
+        idx = self._stream_index()
+        if idx < 0:
+            return False
+        del self._messages[idx]
+        del self._html_cache[idx]
+        self._stream_reasoning_state = None
+        if render:
+            self._render()
+        return True
+
+    def stream_mark_incomplete(self, note: str) -> bool:
+        """Keep a partial bubble on screen, labelled as not an answer.
+
+        No render here: the caller appends its error/notice card next, and that
+        render shows both together (one repaint instead of two).
+        """
+        idx = self._stream_index()
+        if idx < 0:
+            return False
+        self._messages[idx]["incomplete"] = note
+        self._invalidate(idx)
+        return True
+
+    def _render_streaming(self, content: str) -> str:
+        """Render a live reply: settled blocks as markdown, tail as plain text.
+
+        Each block is parsed once, when it settles (see
+        ``_stream_markdown_prefix``); the per-flush work is one escape of the
+        tail plus a cached join, so the HTML for a long reply is not re-parsed
+        on every timer tick.
+        """
+        cut = _stream_markdown_prefix(content)
+        committed, tail = content[:cut], content[cut:]
+        if committed and committed != self._stream_committed_text:
+            self._stream_committed_html = self._render_markdown(committed)
+            self._stream_committed_text = committed
+        return self._stream_committed_html + self._escape_html(tail).replace("\n", "<br>")
 
     def render_now(self):
         """Force a full re-render. Use after a batch of append_message(render=False).
@@ -705,6 +835,10 @@ class ChatView(QTextBrowser):
     def _invalidate_all(self):
         """Mark every message as needing a re-render."""
         self._html_cache = [None] * len(self._messages)
+        # The settled-block HTML bakes theme colours (pygments), so it goes
+        # with the cache.
+        self._stream_committed_text = ""
+        self._stream_committed_html = ""
 
     def _tool_block_index(self, tool_call_id: str) -> int:
         """Index of the tool_block with *tool_call_id*, or -1."""
@@ -766,10 +900,34 @@ class ChatView(QTextBrowser):
             parts = []
             reasoning = msg.get("reasoning_content")
             if reasoning:
-                parts.append(self._render_reasoning_block(idx, reasoning))
-            html_content = self._render_markdown(msg["content"])
-            if idx in self._hit_marks:
-                html_content = mark_terms(html_content, self._hit_marks[idx])
+                expanded = None
+                if msg.get("streaming"):
+                    # Live reasoning: expanded while it is the thing being
+                    # generated, auto-collapsed once answer text starts. A
+                    # manual click on the card overrides the auto state.
+                    if self._stream_reasoning_state == "expanded":
+                        expanded = True
+                    elif self._stream_reasoning_state == "collapsed":
+                        expanded = False
+                    else:
+                        expanded = not msg.get("content")
+                parts.append(self._render_reasoning_block(idx, reasoning, expanded))
+            if msg.get("streaming"):
+                # Settled blocks render as markdown; the growing tail stays
+                # plain text. Re-parsing markdown on every delta is what made
+                # the GUI flash when streaming was tried before -- half-written
+                # code fences and emphasis snapped into shape mid-word -- so
+                # only blocks that can no longer change are ever parsed. The
+                # finished message replaces this bubble in one render (see
+                # stream_discard and MainWindow._handle_final_response).
+                html_content = self._render_streaming(msg.get("content", ""))
+                if msg.get("incomplete"):
+                    html_content += (f'<div class="stream-incomplete">'
+                                     f'{self._escape_html(str(msg["incomplete"]))}</div>')
+            else:
+                html_content = self._render_markdown(msg["content"])
+                if idx in self._hit_marks:
+                    html_content = mark_terms(html_content, self._hit_marks[idx])
             parts.append(
                 f'<p class="role-assistant">{self._escape_html(self._role_labels[1])}</p>'
                 f'<div style="margin:2px 0 10px 0;">{html_content}</div>'
@@ -787,8 +945,10 @@ class ChatView(QTextBrowser):
             )
         return ""
 
-    def _render_reasoning_block(self, idx: int, reasoning: str) -> str:
-        expanded = idx in self._expanded_reasoning
+    def _render_reasoning_block(self, idx: int, reasoning: str,
+                                expanded: bool | None = None) -> str:
+        if expanded is None:
+            expanded = idx in self._expanded_reasoning
         arrow = "&#9660;" if expanded else "&#9654;"
 
         # First line preview for collapsed state

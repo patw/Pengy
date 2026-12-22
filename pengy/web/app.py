@@ -9,6 +9,7 @@ import time
 import urllib.parse
 import urllib.request
 import base64
+import html
 import io
 import zipfile
 from datetime import datetime
@@ -26,6 +27,7 @@ from pengy.core.about import (
 )
 from pengy.core.config import recovery_options, set_compaction_policy
 from pengy.core.config import DEFAULTS, load_config, save_config, render_system_message
+from pengy.core.stream_markdown import stream_markdown_prefix
 from pengy.core.model_cache import cached_models_for, load_model_cache, save_model_cache
 from pengy.core.llm_client import LLMClient
 from pengy.core.chat_title import generate_title
@@ -305,6 +307,33 @@ def _render_md(content: str) -> str:
     return _fix_file_urls(html)
 
 
+def _render_reasoning_html(reasoning: str, rid) -> str:
+    """Collapsible reasoning card for an assistant message, like tool cards.
+
+    Completed turns show it collapsed with a first-line preview (the live
+    stream already showed the thinking expanded while the model was writing
+    it -- the same collapse-after-done the desktop view does).
+    """
+    if not reasoning or not str(reasoning).strip():
+        return ""
+    first_line = str(reasoning).split("\n", 1)[0]
+    preview = first_line[:120] + ("…" if len(first_line) > 120 else "")
+    rid = re.sub(r"[^a-zA-Z0-9]", "", str(rid))
+    return (
+        f'<div class="reasoning-card mb-1">'
+        f'<div class="reasoning-header" data-bs-toggle="collapse" '
+        f'data-bs-target="#reasoning-{rid}" role="button" aria-expanded="false">'
+        f'<i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>'
+        f'<span class="fw-semibold">Reasoning</span>'
+        f'<span class="reasoning-preview text-muted">{html.escape(preview)}</span>'
+        f'<i class="bi bi-chevron-down ms-auto" style="font-size:.7rem"></i>'
+        f'</div>'
+        f'<div class="collapse" id="reasoning-{rid}">'
+        f'<pre class="reasoning-output">{html.escape(str(reasoning))}</pre>'
+        f'</div></div>'
+    )
+
+
 def _pygments_css() -> str:
     """Syntax-highlight CSS for both themes, scoped by ``data-bs-theme``.
 
@@ -376,8 +405,13 @@ def _group_messages(raw_messages: list[dict]) -> list[dict]:
 
             if tool_calls:
                 if content:
-                    turns.append({"type": "assistant", "html": _render_md(content),
-                                  "index": positions.get(id(msg))})
+                    m_index = positions.get(id(msg))
+                    rid = m_index if m_index is not None else f"turn{i}"
+                    turns.append({"type": "assistant",
+                                  "html": _render_reasoning_html(
+                                      msg.get("reasoning_content") or "", rid)
+                                      + _render_md(content),
+                                  "index": m_index})
 
                 events = []
                 for tc in tool_calls:
@@ -414,8 +448,13 @@ def _group_messages(raw_messages: list[dict]) -> list[dict]:
 
             else:
                 if content:
-                    turns.append({"type": "assistant", "html": _render_md(content),
-                                  "index": positions.get(id(msg))})
+                    m_index = positions.get(id(msg))
+                    rid = m_index if m_index is not None else f"turn{i}"
+                    turns.append({"type": "assistant",
+                                  "html": _render_reasoning_html(
+                                      msg.get("reasoning_content") or "", rid)
+                                      + _render_md(content),
+                                  "index": m_index})
                 i += 1
 
         elif role in ("tool", "system"):
@@ -435,6 +474,10 @@ class WebWorker:
         self._chat = {**chat, "messages": list(chat.get("messages", []))}
         self._config = config
         self._messages_override = messages_override  # pre-built API messages
+        # Live streaming state: the reply text so far, and the length of its
+        # settled-markdown prefix (the part already rendered to HTML).
+        self._stream_raw = ""
+        self._stream_cut = 0
         # Append-only event log so reconnecting SSE clients can resume from
         # where they left off.  A single queue would drop events if a dead
         # connection happened to consume them during an auto-reconnect.
@@ -663,6 +706,7 @@ class WebWorker:
                 chat_id=chat["id"],
                 event_sink=self._put_event,
                 timestamps_in_provider_view=config.get("timestamps_in_provider_view", "tools"),
+                stream=bool(config.get("stream", DEFAULTS["stream"])),
                 **recovery_options(config),
             )
             send_value = None
@@ -683,8 +727,36 @@ class WebWorker:
                     self._put_event(response)
                     continue
 
+                if rtype == "reasoning_delta":
+                    self._put_event({"type": "reasoning_delta",
+                                     "text": response.get("text", "")})
+                    continue
+
+                if rtype == "delta":
+                    # State-based delta: the whole in-progress tail, plus the
+                    # settled-block HTML whenever it changed. Every event is
+                    # self-contained, so a browser that reconnects mid-reply
+                    # rebuilds the bubble from whichever event it lands on.
+                    self._stream_raw += response.get("text", "")
+                    cut = stream_markdown_prefix(self._stream_raw)
+                    payload = {"type": "delta", "tail": self._stream_raw[cut:]}
+                    if cut > self._stream_cut:
+                        self._stream_cut = cut
+                        payload["html"] = _render_md(self._stream_raw[:cut])
+                    self._put_event(payload)
+                    continue
+
+                if rtype == "stream_reset":
+                    self._stream_raw = ""
+                    self._stream_cut = 0
+                    self._put_event({"type": "stream_reset",
+                                     "message": response.get("message", "")})
+                    continue
+
                 if rtype == "assistant_tool_calls":
                     self._yolo_this_turn = False
+                    self._stream_raw = ""
+                    self._stream_cut = 0
                     chat["messages"].append(response["message"])
                     self._save_progress(chat)
                     # The assistant often narrates before calling tools.  That
@@ -695,7 +767,9 @@ class WebWorker:
                     if preamble:
                         self._put_event({
                             "type": "assistant_message",
-                            "html": _render_md(preamble),
+                            "html": _render_reasoning_html(
+                                        response["message"].get("reasoning_content") or "",
+                                        len(chat["messages"]) - 1) + _render_md(preamble),
                         })
 
                 elif rtype == "tool_request":
@@ -808,9 +882,12 @@ class WebWorker:
                     chat["messages"].append(response.get("message") or {"role": "assistant", "content": content})
                     cumulative_usage = add_usage(chat, response.get("usage"))
                     self._save_progress(chat)
+                    final_message = chat["messages"][-1] if isinstance(chat["messages"][-1], dict) else {}
                     self._put_event({
                         "type": "final_response",
-                        "html": _render_md(content),
+                        "html": _render_reasoning_html(
+                                    final_message.get("reasoning_content") or "",
+                                    len(chat["messages"]) - 1) + _render_md(content),
                         "usage": response.get("usage", {}),
                         "cumulative_usage": cumulative_usage,
                     })

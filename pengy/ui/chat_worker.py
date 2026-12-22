@@ -19,7 +19,8 @@ class ChatWorker(QObject):
                  tool_confirmation: str = "none", reasoning_effort: str = "",
                  preserve_reasoning: bool = False, model: str | None = None,
                  recovery_options: dict | None = None,
-                 timestamps_in_provider_view: str = "off"):
+                 timestamps_in_provider_view: str = "off",
+                 stream: bool = False):
         super().__init__()
         self.llm_client = llm_client
         self.messages = messages
@@ -29,6 +30,7 @@ class ChatWorker(QObject):
         self.model = model
         self.recovery_options = recovery_options or {}
         self.timestamps_in_provider_view = timestamps_in_provider_view
+        self.stream = stream
         self.generator = None
         self._cancelled = threading.Event()
         self._confirmation_event = threading.Event()
@@ -73,6 +75,7 @@ class ChatWorker(QObject):
                 model=self.model,
                 event_sink=self.response.emit,
                 timestamps_in_provider_view=self.timestamps_in_provider_view,
+                stream=self.stream,
                 **self.recovery_options,
             )
             send_value = None

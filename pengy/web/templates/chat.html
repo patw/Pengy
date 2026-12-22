@@ -342,6 +342,7 @@ let pendingToolCallId = null;
 let pendingQuestionId = null;
 let pendingQuestions = [];
 let thinkingEl = null;
+let liveStream = null;
 let confirmModal, questionModal, sudoModal, renameModal, tasksModal;
 let tasksCache = [];
 let selectedTask = null;
@@ -1243,6 +1244,7 @@ function handleEvent(data) {
 
     case 'tool_request':
       hideThinking();
+      clearLiveStream();
       // Intermediate rounds carry the running turn usage: advance the badge now
       // instead of waiting for final_response.
       if (data.cumulative_usage) updateCumulativeTokens(data.cumulative_usage);
@@ -1260,6 +1262,7 @@ function handleEvent(data) {
 
     case 'question_request':
       hideThinking();
+      clearLiveStream();
       if (data.cumulative_usage) updateCumulativeTokens(data.cumulative_usage);
       appendToolRequest({...data, auto_approved: false});
       showQuestionModal(data);
@@ -1267,7 +1270,10 @@ function handleEvent(data) {
 
     case 'assistant_message':
       // Mid-turn narration that arrives before the tool calls it precedes.
+      // The live bubble was this same text streaming; replace it with the
+      // server-rendered version.
       hideThinking();
+      clearLiveStream();
       appendAssistantMessage(data.html, null);
       showThinking();
       break;
@@ -1277,6 +1283,35 @@ function handleEvent(data) {
       updateToolResult(data);
       showThinking();
       break;
+
+    case 'reasoning_delta': {
+      hideThinking();
+      const live = ensureLiveStream();
+      live.reasoning.hidden = false;
+      live.reasoningBody.textContent += data.text || '';
+      updateLiveScroll();
+      break;
+    }
+
+    case 'delta': {
+      // State-based: the committed-block HTML (when it changed) and the whole
+      // in-progress tail. A reconnect landing on any delta rebuilds the bubble.
+      hideThinking();
+      const live = ensureLiveStream();
+      if (data.html !== undefined) live.committed.innerHTML = data.html;
+      live.tail.textContent = data.tail || '';
+      if (data.html || (data.tail || '').trim()) live.reasoning.hidden = true;
+      updateLiveScroll();
+      break;
+    }
+
+    case 'stream_reset': {
+      clearLiveStream();
+      hideThinking();
+      showThinking();
+      appendRecoveryNotice(data.message || 'Connection dropped mid-reply — retrying once.');
+      break;
+    }
 
     case 'context_compacted':
       showThinking();
@@ -1303,6 +1338,7 @@ function handleEvent(data) {
 
     case 'final_response':
       hideThinking();
+      clearLiveStream();
       appendAssistantMessage(data.html, data.usage);
       updateCumulativeTokens(data.cumulative_usage);
       closeSSE();
@@ -1324,6 +1360,7 @@ function handleEvent(data) {
 
     case 'error':
       hideThinking();
+      clearLiveStream();
       if (data.message === 'No active task') {
         // The task is no longer running on the server — either it completed
         // while we were disconnected (phone slept), or it was stopped /
@@ -1408,6 +1445,50 @@ function updateToolResult(data) {
     }
   }
   if (pinned) scrollToBottom(); else updateJumpBtn();
+}
+
+// ── Live streaming bubble ───────────────────────────────────
+// The server sends settled markdown blocks already rendered (html, only when
+// a block settles) plus the still-growing tail as plain text. The bubble
+// keeps the two in separate elements: committed innerHTML + plain tail, so a
+// half-typed construct is never rendered as markdown and nothing re-parses
+// on every token. Reasoning shows dim above the answer only while there is no
+// answer text yet.
+
+function ensureLiveStream() {
+  if (liveStream) return liveStream;
+  const el = document.createElement('div');
+  el.className = 'msg-assistant';
+  el.innerHTML = `
+    <div class="bubble-assistant">
+      <div class="reasoning-card mb-1 live-reasoning" hidden>
+        <div class="reasoning-header">
+          <i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>
+          <span class="fw-semibold">Reasoning</span>
+        </div>
+        <pre class="reasoning-output"></pre>
+      </div>
+      <div class="markdown-body">
+        <div class="live-committed"></div><div class="live-tail"></div>
+      </div>
+    </div>`;
+  appendToArea(el);
+  liveStream = {
+    el,
+    committed: el.querySelector('.live-committed'),
+    tail: el.querySelector('.live-tail'),
+    reasoning: el.querySelector('.live-reasoning'),
+    reasoningBody: el.querySelector('.live-reasoning .reasoning-output'),
+  };
+  return liveStream;
+}
+
+function clearLiveStream() {
+  if (liveStream) { liveStream.el.remove(); liveStream = null; }
+}
+
+function updateLiveScroll() {
+  if (isNearBottom()) scrollToBottom(); else updateJumpBtn();
 }
 
 function appendAssistantMessage(html, usage) {

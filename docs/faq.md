@@ -26,6 +26,10 @@ Yes, with a local model. Ollama, LM Studio, or vLLM running on the same machine 
 
 No. Pengy connects only to the API endpoint you configure. No telemetry, no accounts, no cloud.
 
+### Can I turn off streaming replies?
+
+Yes — Settings → UI → **Stream replies as they arrive** (or `"stream": false` in `settings.json`). Replies then arrive all at once, fully formatted, like earlier versions. The same setting applies to the desktop app, the web UI and the CLI; `pengy-cli --output json|raw|silent` and piped runs are always batched.
+
 ## Setup
 
 ### How do I switch models?

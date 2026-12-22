@@ -969,6 +969,9 @@ class TestCumulativeTokens:
         def append_message(self, *a, **k):
             pass
 
+        def stream_discard(self, render: bool = True):
+            return False
+
     class _RecordingHistory:
         def __init__(self):
             self.calls = []

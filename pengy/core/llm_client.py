@@ -9,6 +9,11 @@ from collections.abc import Callable
 from urllib.parse import urlparse
 
 from openai import APITimeoutError, APIConnectionError, APIStatusError, OpenAI
+from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
+from openai.types.completion_usage import CompletionUsage
 
 from pengy.core import tools as _tools_mod
 from pengy.core.chat_manager import now_ts
@@ -31,6 +36,16 @@ _REASONING_MESSAGE_FIELDS = (
     "reasoning_details",
 )
 
+# ── Streaming (transport option, same conversation contract) ─────
+# Deltas are coalesced before they reach a frontend: one event per token would
+# flood the Qt signal queue and repaint the view on every token -- the flashing
+# the GUI showed the last time streaming was tried. One flush per
+# _STREAM_FLUSH_CHARS characters or _STREAM_FLUSH_SECS of wall clock (whichever
+# comes first) keeps the feed smooth while capping repaints.
+_STREAM_FLUSH_CHARS = 64
+_STREAM_FLUSH_SECS = 0.05
+_STREAM_RESET_MESSAGE = ("Connection dropped mid-reply — partial answer discarded, retrying once.")
+
 def _response_tokens_per_second(usage, seconds):
     """Final response output / successful request time, not cumulative usage."""
     tokens = getattr(usage, "completion_tokens", None)
@@ -50,10 +65,11 @@ _RETRYABLE_STATUSES = {429, 529}
 # ── Provider / transport timeouts ────────────────────────────────
 # A timeout is the one failure that usually means "the endpoint was busy", not
 # "the request was wrong", so it gets a retry budget of its own.  The budget is
-# deliberately smaller than _MAX_RETRIES: Pengy asks for the whole reply in one
-# non-streaming request, so llm_timeout is total wall clock per attempt, and five
-# retries at the 300 s default would hang a turn for ~25 minutes before the user
-# saw the timeout message.  Cancel is polled during every backoff sleep.
+# deliberately smaller than _MAX_RETRIES: in batch mode llm_timeout is total
+# wall clock per attempt (the whole reply arrives in one request), so five
+# retries at the 300 s default would hang a turn for ~25 minutes before the
+# user saw the timeout message.  Under streaming the same value bounds the
+# silence between chunks instead.  Cancel is polled during every backoff sleep.
 _MAX_TIMEOUT_RETRIES = 3
 # 408 Request Timeout, and 504 Gateway Timeout -- a proxy answering for an
 # upstream that ran out of time, which is the same failure seen from the client.
@@ -545,6 +561,22 @@ def _provider_view(messages: list[dict], model: str, timestamps: str = "off") ->
     return request_messages
 
 
+def _accumulate_reasoning_details(previous, value):
+    """Merge a chunk's ``reasoning_details`` into the accumulated value.
+
+    openai-proxy tags its reasoning state as a dict envelope (see
+    ``_is_proxy_reasoning``); a chunk that carries one replaces the previous
+    value. Two lists are concatenated. Any other shape keeps the latest value:
+    a best-effort continuation state beats dropping it, and the non-streaming
+    path is unchanged.
+    """
+    if value is None:
+        return previous
+    if isinstance(previous, list) and isinstance(value, list):
+        return previous + value
+    return value
+
+
 def _serialize_assistant_message(message, preserve_reasoning: bool = False) -> dict:
     serialized = {
         "role": "assistant",
@@ -770,6 +802,17 @@ class GenerationLimitError(RuntimeError):
     """A truncated completion is a failed turn, never a completed answer."""
 
     kind = "truncated"
+    exit_code = 1
+
+
+class StreamInterruptedError(RuntimeError):
+    """The stream dropped mid-reply, and the one retry dropped too.
+
+    The partial answer already on screen is discarded as state and never
+    persisted; this error tells the user the turn failed.
+    """
+
+    kind = "stream_interrupted"
     exit_code = 1
 
 
@@ -1049,6 +1092,177 @@ class LLMClient:
         self._reset_client()
         return True
 
+    def _stream_request(self, request_kwargs: dict,
+                        cancel_fn: Callable[[], bool] | None):
+        """Run one streaming chat request; yield ``delta`` / ``reasoning_delta``
+        events, return a completion.
+
+        The return value is a real :class:`ChatCompletion` assembled from the
+        chunk stream, so everything downstream (tool-call handling, the
+        length/context checks, ``final_response``, usage accounting) runs the
+        exact non-streaming code path -- streaming is only the transport.
+
+        Failure policy (batch retries stay invisible, and nothing partial ever
+        becomes state):
+        * A failure before any text was shown raises to the caller, where the
+          ordinary retry machinery treats it exactly like a non-streaming
+          failure: nothing has been displayed, so the retry is invisible.
+        * A failure after text was shown discards the partial answer (a
+          ``stream_reset`` event -- the frontends clear their live bubble) and
+          retries ONCE on a fresh connection. A second mid-stream failure
+          raises :class:`StreamInterruptedError`; a partial reply is never
+          returned as an answer and never persisted.
+        """
+        mid_stream_retry_used = False
+        while True:
+            content_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            reasoning_details = None
+            tool_calls: dict[int, dict] = {}
+            finish_reason = None
+            usage = None
+            completion_id = ""
+            completion_model = ""
+            completion_created = 0
+            emitted = False           # any delta handed to the frontend
+            # Pending delta runs in arrival order: (event type, text). Reasoning
+            # ("reasoning_delta") and content ("delta") share one queue so
+            # coalescing cannot reorder them against each other.
+            pending: list[tuple[str, str]] = []
+            pending_chars = 0
+            last_flush = time.monotonic()
+
+            def _drain():
+                runs: list[dict] = []
+                for kind, chunk in pending:
+                    if runs and runs[-1]["type"] == kind:
+                        runs[-1]["text"] += chunk
+                    else:
+                        runs.append({"type": kind, "text": chunk})
+                pending.clear()
+                return runs
+            stream_kwargs = dict(request_kwargs, stream=True,
+                                 stream_options={"include_usage": True})
+            try:
+                try:
+                    stream = self.client.chat.completions.create(**stream_kwargs)
+                except APIStatusError as e:
+                    # An endpoint that rejects stream_options (400) still
+                    # streams; ask for usage only where the option is accepted.
+                    if (getattr(e, "status_code", 0) == 400
+                            and "stream_options" in str(e).lower()):
+                        stream_kwargs.pop("stream_options", None)
+                        stream = self.client.chat.completions.create(**stream_kwargs)
+                    else:
+                        raise
+                # The endpoint is reachable and speaking our protocol (the
+                # non-streaming path records this right after create()).
+                self._endpoint_answered = True
+                try:
+                    for chunk in stream:
+                        if cancel_fn and cancel_fn():
+                            raise _Cancelled()
+                        chunk_usage = getattr(chunk, "usage", None)
+                        if chunk_usage is not None:
+                            usage = chunk_usage
+                        if not completion_id:
+                            completion_id = getattr(chunk, "id", "") or ""
+                            completion_model = getattr(chunk, "model", "") or ""
+                            completion_created = getattr(chunk, "created", 0) or 0
+                        choices = getattr(chunk, "choices", None) or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        if choice.finish_reason:
+                            finish_reason = choice.finish_reason
+                        delta = getattr(choice, "delta", None)
+                        if delta is None:
+                            continue
+                        reasoning = _get_msg_field(delta, "reasoning_content")
+                        if reasoning:
+                            reasoning_parts.append(reasoning)
+                            pending.append(("reasoning_delta", reasoning))
+                            pending_chars += len(reasoning)
+                        details = _get_msg_field(delta, "reasoning_details")
+                        if details is not None:
+                            reasoning_details = _accumulate_reasoning_details(
+                                reasoning_details, details)
+                        text = delta.content
+                        if text:
+                            content_parts.append(text)
+                            pending.append(("delta", text))
+                            pending_chars += len(text)
+                        if pending and (pending_chars >= _STREAM_FLUSH_CHARS
+                                        or time.monotonic() - last_flush >= _STREAM_FLUSH_SECS):
+                            yield from _drain()
+                            pending_chars = 0
+                            last_flush = time.monotonic()
+                            emitted = True
+                        for tc_delta in getattr(delta, "tool_calls", None) or []:
+                            idx = getattr(tc_delta, "index", 0) or 0
+                            acc = tool_calls.setdefault(
+                                idx, {"id": "", "type": "function",
+                                      "name": "", "arguments": ""})
+                            if getattr(tc_delta, "id", None) and not acc["id"]:
+                                acc["id"] = tc_delta.id
+                            if getattr(tc_delta, "type", None):
+                                acc["type"] = tc_delta.type
+                            fn = getattr(tc_delta, "function", None)
+                            if fn is not None:
+                                if getattr(fn, "name", None):
+                                    acc["name"] += fn.name
+                                if getattr(fn, "arguments", None):
+                                    acc["arguments"] += fn.arguments
+                finally:
+                    close = getattr(stream, "close", None)
+                    if callable(close):
+                        close()
+                if pending:
+                    yield from _drain()
+                    emitted = True
+                break
+            except _Cancelled:
+                raise
+            except Exception as exc:
+                if not emitted:
+                    # Nothing was shown: the retry loop outside treats this
+                    # exactly like a non-streaming failure (invisible retry).
+                    raise
+                if mid_stream_retry_used:
+                    raise StreamInterruptedError(
+                        "The connection dropped mid-reply and the retry dropped too; "
+                        "the partial answer was not saved.") from exc
+                mid_stream_retry_used = True
+                self._reset_client()
+                yield {"type": "stream_reset", "reason": "interrupted",
+                       "message": _STREAM_RESET_MESSAGE}
+                continue
+
+        message_kwargs: dict = {"role": "assistant",
+                                "content": "".join(content_parts) or None}
+        if reasoning_parts:
+            message_kwargs["reasoning_content"] = "".join(reasoning_parts)
+        if reasoning_details is not None:
+            message_kwargs["reasoning_details"] = reasoning_details
+        if tool_calls:
+            message_kwargs["tool_calls"] = [
+                ChatCompletionMessageToolCall(
+                    id=acc["id"] or f"call_{idx}",
+                    type=acc["type"] or "function",
+                    function=Function(name=acc["name"], arguments=acc["arguments"]),
+                )
+                for idx, acc in sorted(tool_calls.items())
+            ]
+        return ChatCompletion(
+            id=completion_id or "stream",
+            created=completion_created or int(time.time()),
+            model=completion_model or str(request_kwargs.get("model", "")),
+            object="chat.completion",
+            choices=[Choice(index=0, finish_reason=finish_reason or "stop",
+                            message=ChatCompletionMessage(**message_kwargs))],
+            usage=usage,
+        )
+
     def chat(self, messages: list[dict], tool_confirmation: str = "none",
              reasoning_effort: str = "", preserve_reasoning: bool = False,
              cancel_fn: Callable[[], bool] | None = None,
@@ -1060,7 +1274,8 @@ class LLMClient:
              context_window_auto: bool = False, compact_at_percent: int = 75,
              context_window_modes: dict | None = None,
              empty_reply_thinking_off: str = "", empty_reply_thinking_off_models: dict | None = None,
-             timestamps_in_provider_view: str = "off"):
+             timestamps_in_provider_view: str = "off",
+             stream: bool = False):
         """
         Send a chat request and handle tool calls.
         Yields intermediate tool call info for UI updates.
@@ -1083,6 +1298,13 @@ class LLMClient:
         ``retrying`` notice when one is retried.  It is invoked on the same
         thread as this generator, so a frontend's normal event path is safe
         to pass as the sink.
+
+        *stream*, when true, requests server-sent events and emits ``delta``
+        events (coalesced text chunks), ``reasoning_delta`` events for live
+        thinking (coalesced the same way) and, on a mid-reply connection drop,
+        a ``stream_reset`` event before retrying once. The answer itself is
+        assembled into the ordinary completion shape, so persistence, tool
+        calls and failure handling are unchanged; only the display is live.
 
         *timestamps_in_provider_view* is the ``timestamps_in_provider_view``
         setting ("off" | "tools" | "tools+user"): when not "off", the
@@ -1271,7 +1493,13 @@ class LLMClient:
                             derived_cap_sent = True
                     if thinking_disabled: _apply_thinking_off(request_kwargs, thinking_off)
                     request_started = time.perf_counter()
-                    response = self.client.chat.completions.create(**request_kwargs)
+                    if stream:
+                        # Transport option only: the assembled completion below
+                        # is the non-streaming shape, so every check that
+                        # follows runs identically either way.
+                        response = yield from self._stream_request(request_kwargs, cancel_fn)
+                    else:
+                        response = self.client.chat.completions.create(**request_kwargs)
                     if auto_context_recovery and window:
                         pressure.record(input_chars(request_kwargs["messages"], request_kwargs["tools"]),
                                         getattr(response.usage, "prompt_tokens", None))

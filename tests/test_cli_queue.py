@@ -51,8 +51,10 @@ class _Stub:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                stream = False
                 try:
                     request = json.loads(body)
+                    stream = bool(request.get("stream"))
                     messages = request.get("messages") or []
                     last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
                     if last is not None:
@@ -63,6 +65,19 @@ class _Stub:
                 with stub._lock:
                     delay, response = stub.plan.pop(0) if stub.plan else (0.05, _text_response("ok"))
                 time.sleep(delay)
+                if stream:
+                    # The CLI asks for a streamed completion by default; replay
+                    # the canned response as server-sent chunks.
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        for frame in _sse_frames(response):
+                            self.wfile.write(frame.encode())
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass  # the CLI was stopped mid-turn; nothing to send
+                    return
                 payload = json.dumps(response).encode()
                 try:
                     self.send_response(200)
@@ -93,6 +108,39 @@ class _Stub:
     def messages(self) -> list[str]:
         with self._lock:
             return list(self.seen)
+
+
+def _sse_frames(response: dict) -> list[str]:
+    """A canned chat-completion response replayed as SSE chunk frames."""
+    choice = (response.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+
+    def frame(delta, finish_reason=None, usage=None) -> str:
+        chunk = {"id": "chatcmpl-stub", "object": "chat.completion.chunk",
+                 "created": 1700000000, "model": "stub-model",
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]
+                 if usage is None else [], "usage": usage}
+        return f"data: {json.dumps(chunk)}\n\n"
+
+    frames = []
+    if msg.get("reasoning_content"):
+        frames.append(frame({"role": "assistant", "reasoning_content": msg["reasoning_content"]}))
+    content = msg.get("content") or ""
+    for i in range(0, len(content), 4):
+        delta = {"content": content[i:i + 4]}
+        if not frames:
+            delta["role"] = "assistant"
+        frames.append(frame(delta))
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        frames.append(frame({"tool_calls": [{
+            "index": 0, "id": tc.get("id"), "type": tc.get("type", "function"),
+            "function": {"name": fn.get("name"), "arguments": fn.get("arguments", "")}}]}))
+    frames.append(frame({}, finish_reason=choice.get("finish_reason", "stop")))
+    if response.get("usage"):
+        frames.append(frame({}, usage=response["usage"]))
+    frames.append("data: [DONE]\n\n")
+    return frames
 
 
 def _text_response(text: str) -> dict:

@@ -16,7 +16,7 @@ Three interfaces, one agent:
 
 | **🐧 Pengy Desktop** | **🐧 Pengy CLI** | **🐧 Pengy Web** |
 |---|---|---|
-| Qt6 GUI with tabbed chat, markdown rendering, sidebar with history & quick settings, file attachments | Terminal REPL with slash commands, single-shot mode for scripting | Responsive web UI with SSE streaming. Run on a server, use from your phone |
+| Qt6 GUI with tabbed chat, markdown rendering, sidebar with history & quick settings, file attachments | Terminal REPL with slash commands, single-shot mode for scripting | Responsive web UI with live-streamed replies. Run on a server, use from your phone |
 
 All three share the same core, tools, chat history, and config. Use whichever fits your flow.
 
@@ -145,6 +145,7 @@ The web UI is for single-user personal use. For remote access, put it behind ngi
 
 ## Features
 
+- **Streaming replies** — answers stream live in all three interfaces: markdown blocks format the moment they complete, and the model's thinking shows while it works. Prefer the classic render-at-once reply? Settings → UI → *Stream replies as they arrive*
 - **Local-first** — Defaults to a local Ollama endpoint (no API key, no account). Also works with llama.cpp, vLLM, LM Studio, OpenRouter, Groq, OpenAI, or any OpenAI-compatible endpoint
 - **16 built-in tools** — Read files and inspect images; write and edit files transactionally; run bash (with sudo support) and Python; search the web and fetch URLs; explore directories, glob files, and search code; track multi-step ops with structured to-do lists; ask clarifying questions when instructions are vague
 - **Agentic workflow** — The LLM chains multiple tool calls per turn, piping results from one into the next
@@ -194,6 +195,7 @@ The web UI is for single-user personal use. For remote access, put it behind ngi
 | Model | Model name, e.g. `llama3.2`, `qwen3:8b`, `gemma3` — **no default**, see below |
 | System Message | Supports `{date}`, `{username}`, `{hostname}`, `{osinfo}` placeholders |
 | Tool Confirmation | All / Safe / None — controls which tools require approval |
+| Streaming | On by default — replies stream live; turn off for the classic all-at-once render |
 | Theme Mode (GUI, Web) | System / Light / Dark — follows OS palette |
 | Accent Color (GUI) | Default, Blue, Teal, Green, Orange, Red, Pink, or Purple |
 | UI Scale (GUI) | 75–200% — restart for full native-widget scaling |

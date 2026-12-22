@@ -23,6 +23,7 @@ from pathlib import Path
 from pengy.core.config import recovery_options, compaction_policy, set_compaction_policy
 from pengy.core.config import DEFAULTS, load_config, save_config, render_system_message
 from pengy.core.config import chat_identity
+from pengy.core.stream_markdown import stream_markdown_prefix
 from pengy.core.llm_client import LLMClient
 from pengy.core.chat_title import generate_title
 from pengy.core.chat_search import text_of, parse_query, search_chats
@@ -179,7 +180,8 @@ def _require_rich():
 
 
 _rich = _require_rich()
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
@@ -382,6 +384,11 @@ class PengyCLI:
         # "yes to all this turn" — resets each time the LLM returns a fresh
         # set of tool calls (i.e. each API round-trip).
         self._yolo_this_turn = False
+        # Live streaming state (pretty TTY only; see _stream_enabled).
+        self._stream_live = None
+        self._stream_text = ""
+        self._stream_reasoning = ""
+        self._stream_rendered_final = False
         self._update_llm_client()
 
     def _prompt_io(self):
@@ -1810,12 +1817,98 @@ class PengyCLI:
                                "chat directory is not writable). Continuing; the "
                                "answer will still be shown.")
 
+    # ── live streaming (pretty terminal only) ─────────────────────
+    # Deltas arrive as `delta` / `reasoning_delta` events and paint into a
+    # rich Live region: settled markdown blocks render as markdown, the
+    # growing tail as plain text, and reasoning (while there is no answer yet)
+    # as dim text. The final response replaces the region with the same Panel
+    # the batch path prints, so the completed output is unchanged.
+
+    def _stream_enabled(self) -> bool:
+        """Streaming is a pretty-terminal feature; machine-readable output
+        modes and piped runs stay batched."""
+        return (self._output_mode == "pretty"
+                and self._progress_allowed()
+                and bool(self.config.get("stream", DEFAULTS["stream"])))
+
+    def _stream_renderable(self):
+        parts = []
+        if self._stream_reasoning and not self._stream_text:
+            parts.append(Text("Thinking…", style="dim italic"))
+            parts.append(Text(self._stream_reasoning, style="dim"))
+        if self._stream_text:
+            cut = stream_markdown_prefix(self._stream_text)
+            if cut:
+                parts.append(Markdown(self._stream_text[:cut]))
+            tail = self._stream_text[cut:]
+            if tail:
+                parts.append(Text(tail))
+        return Group(*parts) if parts else Text("")
+
+    def _stream_paint(self):
+        if self._stream_live is None:
+            self._stream_live = Live(self._stream_renderable(), console=self.console,
+                                     auto_refresh=True, transient=False,
+                                     vertical_overflow="visible")
+            self._stream_live.start()
+        else:
+            self._stream_live.update(self._stream_renderable())
+
+    def _stream_add(self, text: str, reasoning: bool = False):
+        if not text:
+            return
+        if reasoning:
+            self._stream_reasoning += text
+        else:
+            self._stream_text += text
+        self._stream_paint()
+
+    def _stream_clear(self):
+        self._stream_text = ""
+        self._stream_reasoning = ""
+
+    def _stream_reset(self, message: str):
+        """Mid-reply drop: the partial reply is discarded before the retry."""
+        if self._stream_live is not None:
+            self._stream_live.update(Text(message, style="yellow"))
+            self._stream_live.stop()
+            self._stream_live = None
+        self._stream_clear()
+
+    def _stream_finish(self, content: str) -> bool:
+        """End the live region at a round boundary.
+
+        Returns True when the region already showed *content* as the finished
+        panel (so the caller must not print it again)."""
+        content = content or ""
+        if self._stream_live is None:
+            return False
+        shown = bool(content.strip())
+        if shown:
+            _, assistant_label = chat_identity(self.config)
+            self._stream_live.update(Panel(
+                Markdown(content),
+                title=assistant_label,
+                title_align="left",
+                border_style="green",
+            ))
+        self._stream_live.stop()
+        self._stream_live = None
+        self._stream_clear()
+        if shown:
+            self.console.print()
+        return shown
+
     def _drive_generator(self, messages: list[dict], chat: dict):
         """Drive the LLMClient.chat() generator, handling tool confirmations.
 
         This is single-threaded — tool confirmation blocks on user input,
         which is fine for a CLI.
         """
+        stream_on = self._stream_enabled()
+        self._stream_live = None
+        self._stream_clear()
+        self._stream_rendered_final = False
 
         def _recovery_event_sink(event: dict) -> None:
             """Context-recovery summary calls run inside the generator, between
@@ -1847,6 +1940,7 @@ class PengyCLI:
             chat_id=chat["id"] if not self._no_save else "",
             event_sink=_recovery_event_sink,
             timestamps_in_provider_view=self.config.get("timestamps_in_provider_view", "tools"),
+            stream=stream_on,
             **recovery_options(self.config),
         )
         self._yolo_this_turn = False
@@ -1877,12 +1971,16 @@ class PengyCLI:
 
                 if rtype == "final_response":
                     expecting_api_call = False
+                    if stream_on and self._stream_finish(response.get("content") or ""):
+                        self._stream_rendered_final = True
                     self._render_final(response, chat)
 
                 elif rtype == "assistant_tool_calls":
                     expecting_api_call = False
                     self._yolo_this_turn = False
-                    self._render_assistant_preamble(response["message"])
+                    shown = stream_on and self._stream_finish(response["message"].get("content") or "")
+                    if not shown:
+                        self._render_assistant_preamble(response["message"])
                     chat["messages"].append(response["message"])
                     self._save_progress(chat)
 
@@ -1973,6 +2071,23 @@ class PengyCLI:
                     })
                     self._save_progress(chat)
 
+                elif rtype == "reasoning_delta":
+                    if stream_on:
+                        expecting_api_call = False
+                        self._stream_add(response.get("text", ""), reasoning=True)
+
+                elif rtype == "delta":
+                    if stream_on:
+                        expecting_api_call = False
+                        self._stream_add(response.get("text", ""))
+
+                elif rtype == "stream_reset":
+                    if stream_on:
+                        expecting_api_call = True
+                        self._stream_reset(
+                            response.get("message")
+                            or "Connection dropped mid-reply — partial answer discarded, retrying once.")
+
                 if rtype == "final_response":
                     break
 
@@ -1990,6 +2105,10 @@ class PengyCLI:
             tools.kill_active_process()
             raise
         finally:
+            if self._stream_live is not None:
+                self._stream_live.stop()
+                self._stream_live = None
+            self._stream_clear()
             gen.close()
             if not self._no_save:
                 # Ctrl-C or an error leaves the loop mid-turn, where the last
@@ -2165,7 +2284,10 @@ class PengyCLI:
 
         # Pretty (default) — rich markdown rendering
         _, assistant_label = chat_identity(self.config)
-        if content.strip():
+        if self._stream_rendered_final:
+            # The live streaming region already shows this exact panel.
+            self._stream_rendered_final = False
+        elif content.strip():
             self.console.print()
             self.console.print(
                 Panel(

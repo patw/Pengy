@@ -286,6 +286,48 @@
       color: var(--pengy-code-fg);
     }
 
+    /* ── Reasoning card (think blocks; collapsible like tool cards) ── */
+    .reasoning-card {
+      background: var(--bs-body-bg);
+      border: 1px solid var(--bs-border-color);
+      border-left: 3px solid var(--bs-info);
+      border-radius: 6px;
+      padding: 0.5rem 0.75rem;
+      max-width: 90%;
+      font-size: 0.82rem;
+    }
+    @media (max-width: 575px) {
+      .reasoning-card { max-width: 98%; }
+    }
+    .reasoning-header {
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .reasoning-preview {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      font-size: 0.78rem;
+    }
+    .reasoning-output {
+      background: var(--pengy-code-bg);
+      border-radius: 4px;
+      padding: 0.5rem 0.6rem;
+      margin-top: 0.4rem;
+      margin-bottom: 0;
+      max-height: 250px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.78rem;
+      color: var(--pengy-code-fg);
+    }
+
     /* ── Thinking indicator ──────────────────────────────────── */
     .msg-thinking {
       display: flex;
@@ -295,6 +337,10 @@
       color: var(--bs-secondary-color);
       font-size: 0.85rem;
     }
+
+    /* Live streaming bubble: committed markdown html + plain growing tail.
+       The live reasoning card uses the regular .reasoning-card styles. */
+    .live-tail { white-space: pre-wrap; }
 
     /* ── Jump to bottom ──────────────────────────────────────── */
     /* Anchored to the input area and floated up over the message list, so it

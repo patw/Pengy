@@ -13,7 +13,7 @@ from pengy.core.attachments import import_image, resolve_history
 from pengy.core.config import set_config_dir
 from pengy.core.llm_client import LLMClient, _is_image_input_error
 from tests.test_context_recovery import overflow
-from tests.test_llm_loop import collect_auto, completion, tool_call
+from tests.test_llm_loop import collect_auto, completion, tool_call, _sse_frames
 
 
 LEGACY = "Only text content parts are supported by this upstream format"
@@ -23,8 +23,16 @@ PROXY = {"error": {"source": "openai-proxy", "code": "unsupported_content_type",
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        self.server.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(req)
         status, body = self.server.replies.pop(0) if self.server.replies else (500, {"error": "exhausted"})
+        if status == 200 and req.get('stream') and isinstance(body, dict) and body.get('choices'):
+            # Streamed request: replay the canned completion as SSE chunks.
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(''.join(_sse_frames(body)).encode())
+            return
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')

@@ -1611,3 +1611,121 @@ def test_web_worker_forwards_live_summary_and_yielded_launch_notices(tmp_dirs, m
     assert [e["type"] for e in notices] == ["request_started", "retrying", "request_started"]
     assert notices[-1]["stage"] == "turn"
     assert not any(m.get("content") == "request_started" for m in worker._chat["messages"])
+
+
+# ────────────────────────────────────────────────────────────────────
+# Live streaming — delta / reasoning_delta / stream_reset over SSE
+# ────────────────────────────────────────────────────────────────────
+
+class TestWebStreaming:
+    """WebWorker turns llm_client's delta events into self-contained SSE ones.
+
+    A ``delta`` event carries the whole in-progress tail plus the settled-block
+    HTML whenever it changed (never the half-typed block), so a reconnecting
+    browser rebuilds the bubble from whichever event it lands on.
+    """
+
+    def _run(self, monkeypatch, events):
+        from pengy.core.chat_manager import create_chat
+        from pengy.web import app as app_mod
+
+        chat = create_chat()
+        chat["messages"].append({"role": "user", "content": "go"})
+        app_mod.save_chat(chat)
+
+        class _LLM(_FakeLLM):
+            def __init__(self, **kwargs):
+                super().__init__(events)
+
+        monkeypatch.setattr(app_mod, "LLMClient", _LLM)
+        worker = WebWorker(chat, {"model": "gpt-4o", "tool_confirmation": "all"})
+        worker._run()
+        return worker._events
+
+    def test_delta_carries_settled_html_and_plain_tail(self, tmp_dirs, monkeypatch):
+        events = self._run(monkeypatch, [
+            {"type": "reasoning_delta", "text": "thinking about it"},
+            {"type": "delta", "text": "First paragraph.\n\nSec"},
+            {"type": "delta", "text": "ond **bo"},
+            {"type": "delta", "text": "ld**."},
+            {"type": "delta", "text": "\n\n"},
+            {"type": "final_response", "content": "First paragraph.\n\nSecond **bold**.\n\n",
+             "message": {"role": "assistant", "content": "First paragraph.\n\nSecond **bold**.\n\n"},
+             "usage": {}},
+        ])
+        assert events[0] == {"type": "reasoning_delta", "text": "thinking about it"}
+        first, second, third, fourth = [e for e in events if e["type"] == "delta"]
+        # First delta settles paragraph one: its render, plus the growing tail.
+        assert "<p>First paragraph.</p>" in first["html"]
+        assert first["tail"] == "Sec"
+        # Nothing settled since -- tail only, and the half-typed bold is literal.
+        assert "html" not in second and second["tail"] == "Second **bo"
+        assert "html" not in third and third["tail"] == "Second **bold**."
+        # The blank line settles paragraph two with the bold formatted.
+        assert "<strong>bold</strong>" in fourth["html"]
+        assert fourth["tail"] == ""
+
+    def test_stream_reset_forwards_and_restarts_state(self, tmp_dirs, monkeypatch):
+        events = self._run(monkeypatch, [
+            {"type": "delta", "text": "partial text"},
+            {"type": "stream_reset", "reason": "interrupted",
+             "message": "dropped mid-reply — retrying once."},
+            {"type": "delta", "text": "fresh answer"},
+            {"type": "final_response", "content": "fresh answer",
+             "message": {"role": "assistant", "content": "fresh answer"}, "usage": {}},
+        ])
+        resets = [e for e in events if e["type"] == "stream_reset"]
+        assert resets == [{"type": "stream_reset",
+                           "message": "dropped mid-reply — retrying once."}]
+        deltas = [e for e in events if e["type"] == "delta"]
+        assert deltas[0]["tail"] == "partial text"
+        # After the reset the settled-block state starts from zero again.
+        assert deltas[1] == {"type": "delta", "tail": "fresh answer"}
+
+    def test_template_has_live_stream_handlers(self):
+        from pathlib import Path
+        tpl = (Path(__file__).resolve().parent.parent / "pengy" / "web" / "templates"
+               / "chat.html").read_text(encoding="utf-8")
+        for needle in ("case 'delta'", "case 'reasoning_delta'", "case 'stream_reset'",
+                       "ensureLiveStream", "clearLiveStream", "live-reasoning"):
+            assert needle in tpl, needle
+
+    def test_final_response_html_carries_collapsed_reasoning_card(self, tmp_dirs, monkeypatch):
+        events = self._run(monkeypatch, [
+            {"type": "reasoning_delta", "text": "thinking..."},
+            {"type": "delta", "text": "The answer is 4."},
+            {"type": "final_response", "content": "The answer is 4.",
+             "message": {"role": "assistant", "content": "The answer is 4.",
+                         "reasoning_content": "Let me think:\n2 + 2 = 4."},
+             "usage": {}},
+        ])
+        final = next(e for e in events if e["type"] == "final_response")
+        html = final["html"]
+        assert 'class="reasoning-card mb-1"' in html
+        assert 'data-bs-target="#reasoning-' in html      # expandable like tool cards
+        assert 'class="collapse"' in html                 # collapsed by default
+        assert '<pre class="reasoning-output">Let me think:' in html
+        assert html.index("reasoning-card") < html.index("The answer is 4.")
+
+    def test_page_reload_renders_reasoning_card(self):
+        from pengy.web import app as app_mod
+
+        turns = app_mod._group_messages([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "**done**",
+             "reasoning_content": "first line\nsecond <script>"},
+        ])
+        html = turns[-1]["html"]
+        assert 'class="reasoning-card mb-1"' in html
+        assert 'class="collapse"' in html
+        assert "&lt;script&gt;" in html        # reasoning text is escaped, never raw HTML
+        assert "<strong>done</strong>" in html
+
+    def test_no_reasoning_card_without_reasoning(self):
+        from pengy.web import app as app_mod
+
+        turns = app_mod._group_messages([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "plain answer"},
+        ])
+        assert "reasoning-card" not in turns[-1]["html"]
