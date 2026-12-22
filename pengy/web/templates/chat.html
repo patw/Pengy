@@ -1239,6 +1239,50 @@ function openSSE() {
   };
 }
 
+// ── Live streaming bubble ───────────────────────────────────
+// The server sends settled markdown blocks already rendered (html, only when
+// a block settles) plus the still-growing tail as plain text. The bubble
+// keeps the two in separate elements: committed innerHTML + plain tail, so a
+// half-typed construct is never rendered as markdown and nothing re-parses
+// on every token. Reasoning shows dim above the answer only while there is no
+// answer text yet.
+
+function ensureLiveStream() {
+  if (liveStream) return liveStream;
+  const el = document.createElement('div');
+  el.className = 'msg-assistant';
+  el.innerHTML = `
+    <div class="bubble-assistant">
+      <div class="reasoning-card mb-1 live-reasoning" hidden>
+        <div class="reasoning-header">
+          <i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>
+          <span class="fw-semibold">Reasoning</span>
+        </div>
+        <pre class="reasoning-output"></pre>
+      </div>
+      <div class="markdown-body">
+        <div class="live-committed"></div><div class="live-tail"></div>
+      </div>
+    </div>`;
+  appendToArea(el);
+  liveStream = {
+    el,
+    committed: el.querySelector('.live-committed'),
+    tail: el.querySelector('.live-tail'),
+    reasoning: el.querySelector('.live-reasoning'),
+    reasoningBody: el.querySelector('.live-reasoning .reasoning-output'),
+  };
+  return liveStream;
+}
+
+function clearLiveStream() {
+  if (liveStream) { liveStream.el.remove(); liveStream = null; }
+}
+
+function updateLiveScroll() {
+  if (isNearBottom()) scrollToBottom(); else updateJumpBtn();
+}
+
 function handleEvent(data) {
   switch (data.type) {
 
@@ -1445,50 +1489,6 @@ function updateToolResult(data) {
     }
   }
   if (pinned) scrollToBottom(); else updateJumpBtn();
-}
-
-// ── Live streaming bubble ───────────────────────────────────
-// The server sends settled markdown blocks already rendered (html, only when
-// a block settles) plus the still-growing tail as plain text. The bubble
-// keeps the two in separate elements: committed innerHTML + plain tail, so a
-// half-typed construct is never rendered as markdown and nothing re-parses
-// on every token. Reasoning shows dim above the answer only while there is no
-// answer text yet.
-
-function ensureLiveStream() {
-  if (liveStream) return liveStream;
-  const el = document.createElement('div');
-  el.className = 'msg-assistant';
-  el.innerHTML = `
-    <div class="bubble-assistant">
-      <div class="reasoning-card mb-1 live-reasoning" hidden>
-        <div class="reasoning-header">
-          <i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>
-          <span class="fw-semibold">Reasoning</span>
-        </div>
-        <pre class="reasoning-output"></pre>
-      </div>
-      <div class="markdown-body">
-        <div class="live-committed"></div><div class="live-tail"></div>
-      </div>
-    </div>`;
-  appendToArea(el);
-  liveStream = {
-    el,
-    committed: el.querySelector('.live-committed'),
-    tail: el.querySelector('.live-tail'),
-    reasoning: el.querySelector('.live-reasoning'),
-    reasoningBody: el.querySelector('.live-reasoning .reasoning-output'),
-  };
-  return liveStream;
-}
-
-function clearLiveStream() {
-  if (liveStream) { liveStream.el.remove(); liveStream = null; }
-}
-
-function updateLiveScroll() {
-  if (isNearBottom()) scrollToBottom(); else updateJumpBtn();
 }
 
 function appendAssistantMessage(html, usage) {

@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytest.importorskip("PySide6", reason="GUI streaming tests need the GUI extra")
+
 
 @pytest.fixture
 def qapp():

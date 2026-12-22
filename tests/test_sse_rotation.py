@@ -86,7 +86,7 @@ const context = vm.createContext({ EventSource, Math: Object.assign(Object.creat
 // Page state the extracted functions close over. queuedMessages/queueHeld are the
 // mid-turn queue: setProcessing() renders it and the final_response handler
 // releases it, so the harness has to declare them like the page does.
-vm.runInContext("const CHAT_ID = 'chat'; let isProcessing = true; let eventSource = null; let sseCursor = ''; let sseReconnectTimer = null; let sseReconnectAttempt = 0; let queuedMessages = []; let queueHeld = false;", context);
+vm.runInContext("const CHAT_ID = 'chat'; let isProcessing = true; let eventSource = null; let sseCursor = ''; let sseReconnectTimer = null; let sseReconnectAttempt = 0; let queuedMessages = []; let queueHeld = false; let liveStream = null;", context);
 vm.runInContext(FUNCTIONS, context);
 const exec = code => vm.runInContext(code, context);
 const fireTimer = () => { assert.equal(timers.size,1); const [id,t] = [...timers][0]; timers.delete(id); clock += t.delay; t.fn(); return t.delay; };
