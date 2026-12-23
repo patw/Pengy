@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.2 — 2026-12-23
 
 - **Docs correction: the v1.18.0 streaming notes said Rust and C++ still sent batched requests.** They did not — `PengyR` (`8bfe672`, 15:28 EST) and `PengyCPP` (`ce217d5`, 15:47 EST) ported the same transport, failure policy and frontends the same day the Python commit (`d5940b1`, 15:10 EST) landed, and all three editions are tagged v1.18.0 and v1.18.1. Fixed the v1.18.0 changelog wording and `spec.md`'s "Streaming transport" conformance line (it said required for the Python edition only). The cross-edition work also aligned `llm_timeout` under streaming — total wall clock per attempt in batch mode, the longest silence between chunks when streaming — in Rust and C++, and added the failure-policy streaming tests there (`tests/streaming.rs` in PengyR, new cases in `tests.cpp` in PengyCPP).
 
