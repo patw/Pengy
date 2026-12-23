@@ -911,8 +911,7 @@ own record of what it tried to do, and the user's transcript would silently lose
 
 ### Streaming transport (v1.18.0)
 
-*Conformance: **required for the Python edition**; the Rust and C++ editions still
-send batch requests.*
+*Conformance: **required in every edition** (Python, Rust and C++ all shipped it in v1.18.0).*
 
 `stream: true` (the default — `DEFAULTS["stream"]`) requests a server-sent-events
 completion: `stream=true` with `stream_options={"include_usage": true}` (an endpoint that
