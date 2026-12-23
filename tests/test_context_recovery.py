@@ -23,11 +23,13 @@ def client(stub):
     return LLMClient(base_url=stub.base_url, api_key="test-key", model="stub-model")
 
 
-def overflow(message="This model's maximum context length is 1024 tokens", code=None):
+def overflow(message="This model's maximum context length is 1024 tokens", code=None, error_type=None):
     # The minimal response shape avoids importing httpx in CI environments
     # where OpenAI's SDK uses a different internal HTTP transport.
     from unittest.mock import Mock
-    body = {"error": {"message": message, "code": code}}
+    error = {"message": message, "code": code}
+    if error_type is not None: error["type"] = error_type
+    body = {"error": error}
     # openai 3.x's BadRequestError sanitizes response.request (needs .headers) and
     # reads response.history/next_request before discarding the response.
     response = Mock(status_code=400, headers={}, request=Mock(headers={}),
@@ -39,6 +41,27 @@ def test_error_classification():
     assert _is_context_limit_error(overflow())
     assert _is_context_limit_error(overflow("request rejected", "context_length_exceeded"))
     assert not _is_context_limit_error(overflow("Invalid model; images unsupported"))
+
+
+def test_halogen_prompt_overflow_is_recognized():
+    # peonist-ai/halogen-flash-server answers a prompt over HALOGEN_CTX with a 400
+    # whose error has no machine code (type invalid_request_error, code null),
+    # so only the message can carry the shape (halogen-flash-server issue #178).
+    newer = ("the prompt does not fit: it is 578334 tokens and the context is 262144, "
+             "316190 tokens over. Shorten the prompt, or raise the context "
+             "(HALOGEN_CTX, and HALOGEN_ROPE_YARN for more than the native 262144).")
+    older = ("the prompt does not fit: it is 199896 tokens and the context is 262144, "
+             "leaving room for 62248.")
+    assert _is_context_limit_error(overflow(newer, error_type="invalid_request_error"))
+    assert _is_context_limit_error(overflow(older, error_type="invalid_request_error"))
+    # Its /v1/messages route uses Anthropic's wording for the same refusal.
+    assert _is_context_limit_error(overflow("prompt is too long: 578334 tokens > 262144 maximum"))
+    # Negative control: a max_tokens budget that does not fit a prompt that
+    # itself fits is NOT a context overflow — compacting would lose context for
+    # nothing.
+    budget = ("max_tokens 63014 does not fit: prompt is 199896 tokens and the context is "
+              "262144, leaving room for 62248.")
+    assert not _is_context_limit_error(overflow(budget, error_type="invalid_request_error"))
 
 
 def test_compaction_is_copy_and_preserves_tool_structure():

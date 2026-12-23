@@ -130,6 +130,13 @@ _CONTEXT_ERROR_PHRASES = (
     "exceeds the context", "context size", "context_length_exceeded",
     "exceeds the maximum allowed number of tokens", "maximum number of tokens",
     "leaves no room to answer in the context",
+    # Halogen (peonist-ai/halogen-flash-server) answers a prompt over the context
+    # with a 400 whose `code` is null and `type` is the generic
+    # invalid_request_error: the message is the only signal. Its chat route says
+    # "the prompt does not fit: it is N tokens and the context is M, K tokens
+    # over."; its /v1/messages route says "prompt is too long: N tokens > M
+    # maximum". The max_tokens-does-not-fit error is NOT matched (the prompt fits).
+    "prompt does not fit", "prompt is too long",
 )
 _CONTEXT_STUB = "[tool output omitted from provider request to fit context; original remains in chat history]"
 _CONTEXT_PREVIEW = 1500
