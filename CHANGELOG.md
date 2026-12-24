@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A reasoning-only assistant message keeps its reasoning card — live and on reload.** A tool-call round writes no narration, so the persisted assistant message has `content: ""` plus `reasoning_content` plus `tool_calls`. `ChatView.append_message()` skipped the message for empty content (and the live `assistant_tool_calls` path and the tab reload path did the same), so the thinking card streamed, auto-collapsed when the round completed, and then vanished — the transcript showed a run of tool cards with no thinking between them. The message is now appended when it has content *or* reasoning, and only a message with neither is blank.
+
+- **A streaming flush no longer makes the output window flash or stall above the live text.** `setHtml()` resets the vertical bar to the top and leaves its range on a guess until Qt's lazy layout has finished; `_settle()` trusted `bar.maximum()`, so every 120 ms flush painted the window at a stale position (in the Qt6 build: two full-window paints per flush at two scroll positions, and the view left short of the end). `_render()` now lays the document out and puts the bar on the real end (`documentSize().height() - viewport().height()`) before returning, and `_settle()` / `_note_user_scroll()` use the same value. Tests: `test_reasoning_only_message_keeps_its_card`, `test_stream_flush_lands_on_the_true_end` (both fail on the previous code).
+
 ## v1.18.2 — 2026-12-23
 
 - **Docs correction: the v1.18.0 streaming notes said Rust and C++ still sent batched requests.** They did not — `PengyR` (`8bfe672`, 15:28 EST) and `PengyCPP` (`ce217d5`, 15:47 EST) ported the same transport, failure policy and frontends the same day the Python commit (`d5940b1`, 15:10 EST) landed, and all three editions are tagged v1.18.0 and v1.18.1. Fixed the v1.18.0 changelog wording and `spec.md`'s "Streaming transport" conformance line (it said required for the Python edition only). The cross-edition work also aligned `llm_timeout` under streaming — total wall clock per attempt in batch mode, the longest silence between chunks when streaming — in Rust and C++, and added the failure-policy streaming tests there (`tests/streaming.rs` in PengyR, new cases in `tests.cpp` in PengyCPP).

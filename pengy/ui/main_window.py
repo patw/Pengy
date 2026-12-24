@@ -759,11 +759,13 @@ class MainWindow(QMainWindow):
         elif role == "assistant":
             # Narration comes first: the model wrote it *before* deciding on the
             # tool calls in the same message, and that is the order the live
-            # stream renders it in.
-            if msg.get("content"):
+            # stream renders it in.  A reasoning-only round still gets a card
+            # for its reasoning.
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning")
+            if msg.get("content") or reasoning:
                 chat_view.append_message(
-                    "assistant", msg["content"],
-                    reasoning_content=msg.get("reasoning_content"),
+                    "assistant", msg.get("content") or "",
+                    reasoning_content=reasoning,
                     render=False, source=index,
                 )
             if msg.get("tool_calls"):
@@ -1044,14 +1046,18 @@ class MainWindow(QMainWindow):
         elif response["type"] == "assistant_tool_calls":
             # The narration the model wrote alongside its tool calls is
             # persisted and shows on reload, so it has to render live too —
-            # before the tool cards, which is the order it was written in.
-            preamble = (response["message"].get("content") or "").strip()
+            # before the tool cards, which is the order it was written in.  A
+            # round that wrote no narration still carries the thinking the
+            # live card was showing.
+            msg = response["message"]
+            preamble = (msg.get("content") or "").strip()
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning")
             _end_stream(session)
             had_live = session.chat_view.stream_discard(render=False)
-            if preamble:
+            if preamble or reasoning:
                 session.chat_view.append_message(
                     "assistant", preamble,
-                    reasoning_content=response["message"].get("reasoning_content"),
+                    reasoning_content=reasoning,
                     source=len(session.chat["messages"]),
                 )
             elif had_live:

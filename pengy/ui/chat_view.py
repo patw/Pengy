@@ -463,7 +463,10 @@ class ChatView(QTextBrowser):
                 self._follow = True
                 self._pending_anchor = None
         elif role == "assistant":
-            if content:
+            # A tool-call round writes no narration: the model's thinking is the
+            # whole of what it said and the reasoning card is the only visible
+            # part of that message, so a reasoning-only message still gets one.
+            if content or reasoning_content:
                 msg = {"role": "assistant", "content": content, "source": source}
                 if reasoning_content:
                     msg["reasoning_content"] = reasoning_content
@@ -742,7 +745,7 @@ class ChatView(QTextBrowser):
         """
         bar = self.verticalScrollBar()
         position = bar.value() if value is None else value
-        self._follow = position >= bar.maximum() - _BOTTOM_MARGIN
+        self._follow = position >= self._bottom_value() - _BOTTOM_MARGIN
         if self._follow:
             self._pending_anchor = None
             self._schedule_settle()      # close the last few pixels
@@ -784,10 +787,27 @@ class ChatView(QTextBrowser):
         self._settle_queued = False
         if self._dragging:
             return                       # the user owns the bar right now
+        self._settle_now()
+
+    def _bottom_value(self) -> int:
+        """The end of the laid-out document, in scrollbar units.
+
+        ``documentSize()`` forces any pending layout, so this is where the text
+        actually ends.  The scrollbar's own maximum is only a guess until Qt's
+        lazy layout hands its range over (measured in PengyR: 39600 reported
+        while the document ended at 34920), and a stream flush that trusted it
+        painted the window past the end and then painted it again at the real
+        one — the streaming flash.
+        """
+        height = int(self.document().documentLayout().documentSize().height())
+        return max(0, height - self.viewport().height())
+
+    def _settle_now(self):
         if self._follow:
             bar = self.verticalScrollBar()
-            if bar.value() != bar.maximum():
-                bar.setValue(bar.maximum())
+            target = self._bottom_value()
+            if bar.value() != target:
+                bar.setValue(target)
         elif self._pending_anchor is not None:
             self._apply_anchor(self._pending_anchor)
 
@@ -820,6 +840,13 @@ class ChatView(QTextBrowser):
         # the document start and park the view there. The reading spot is
         # captured when the user moves the bar and nowhere else.
         self.setHtml(self._build_html())
+        # setHtml() resets the bar to the top and leaves its range on a guess
+        # until the document has been laid out.  Settle here, before the event
+        # loop can paint, so a render never paints the window at the top (or
+        # short of the end) and then corrects itself a tick later.  The deferred
+        # settle stays as the backstop for images and reflows that change the
+        # height afterwards.
+        self._settle_now()
         self._schedule_settle()
 
     # ── render cache ──────────────────────────────────────────────────

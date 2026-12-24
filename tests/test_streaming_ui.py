@@ -168,6 +168,51 @@ class TestChatViewStreaming:
         assert view.stream_mark_incomplete("x") is False
         view.deleteLater()
 
+    def test_reasoning_only_message_keeps_its_card(self, qapp):
+        """A tool-call round writes no narration: its reasoning card is the
+        whole of the message and must not vanish when the live bubble is
+        replaced by the persisted message."""
+        from pengy.ui.chat_view import ChatView
+
+        view = ChatView()
+        view.append_message("assistant", "", reasoning_content="THOUGHT-ONLY-HEAD\nsecond line")
+        html = view._build_html()
+        assert "Reasoning" in html
+        assert "THOUGHT-ONLY-HEAD" in html
+        # Neither content nor reasoning is still a blank message.
+        blank = ChatView()
+        blank.append_message("assistant", "")
+        assert "role-assistant" not in blank._build_html().split("<body>", 1)[1]
+        view.deleteLater()
+        blank.deleteLater()
+
+    def test_stream_flush_lands_on_the_true_end(self, qapp):
+        """setHtml leaves the scrollbar on a guessed range; a flush must settle
+        on the laid-out end of the document, not on the guessed maximum."""
+        from pengy.ui.chat_view import ChatView
+
+        view = ChatView()
+        view.resize(500, 400)
+        view.show()
+        for i in range(60):
+            view.append_message("assistant", f"line {i} " * 20, render=False)
+        view.render_now()
+        qapp.processEvents()
+        bar = view.verticalScrollBar()
+
+        def true_end():
+            height = int(view.document().documentLayout().documentSize().height())
+            return max(0, height - view.viewport().height())
+
+        assert bar.value() == true_end()
+        for i in range(8):
+            view.stream_append_reasoning(f"thinking chunk {i} with some words\n")
+            assert bar.value() == true_end()
+            for _ in range(3):
+                qapp.processEvents()
+            assert bar.value() == true_end()
+        view.deleteLater()
+
 
 class TestStreamSetting:
     def test_stream_setting_defaults_on_and_round_trips_through_the_dialog(self, qapp):
