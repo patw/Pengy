@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.3 — 2026-12-24
 
 - **A reasoning-only assistant message keeps its reasoning card — live and on reload.** A tool-call round writes no narration, so the persisted assistant message has `content: ""` plus `reasoning_content` plus `tool_calls`. `ChatView.append_message()` skipped the message for empty content (and the live `assistant_tool_calls` path and the tab reload path did the same), so the thinking card streamed, auto-collapsed when the round completed, and then vanished — the transcript showed a run of tool cards with no thinking between them. The message is now appended when it has content *or* reasoning, and only a message with neither is blank.
 
