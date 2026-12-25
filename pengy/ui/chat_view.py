@@ -100,6 +100,9 @@ _BOTTOM_MARGIN = 30
 # read as "the user wants to read history", immediately, because
 # actionTriggered() fires *before* the new value is applied.
 _UPWARD_ACTIONS = (2, 4, 5)
+# QAbstractSlider.SliderAction.SliderMove = 7: emitted on every mouse move
+# during a thumb drag, which is owned by _on_slider_pressed/moved/released.
+_SLIDER_MOVE_ACTION = 7
 
 # Keys the view handles by scrolling itself; only these can move the viewport.
 # (Space pages down in this read-only view, Shift+Space pages up.)
@@ -535,6 +538,8 @@ class ChatView(QTextBrowser):
                                    "content": text})
             self._html_cache.append(None)
             self._stream_reasoning_state = None
+            self._stream_committed_text = ""
+            self._stream_committed_html = ""
         else:
             self._messages[idx]["content"] += text
             self._invalidate(idx)
@@ -556,6 +561,8 @@ class ChatView(QTextBrowser):
                                    "content": ""})
             self._html_cache.append(None)
             self._stream_reasoning_state = None
+            self._stream_committed_text = ""
+            self._stream_committed_html = ""
             idx = len(self._messages) - 1
         msg = self._messages[idx]
         msg["reasoning_content"] = msg.get("reasoning_content", "") + text
@@ -572,6 +579,8 @@ class ChatView(QTextBrowser):
         del self._messages[idx]
         del self._html_cache[idx]
         self._stream_reasoning_state = None
+        self._stream_committed_text = ""
+        self._stream_committed_html = ""
         if render:
             self._render()
         return True
@@ -586,6 +595,8 @@ class ChatView(QTextBrowser):
         if idx < 0:
             return False
         self._messages[idx]["incomplete"] = note
+        self._stream_committed_text = ""
+        self._stream_committed_html = ""
         self._invalidate(idx)
         return True
 
@@ -599,10 +610,13 @@ class ChatView(QTextBrowser):
         """
         cut = _stream_markdown_prefix(content)
         committed, tail = content[:cut], content[cut:]
-        if committed and committed != self._stream_committed_text:
-            self._stream_committed_html = self._render_markdown(committed)
-            self._stream_committed_text = committed
-        return self._stream_committed_html + self._escape_html(tail).replace("\n", "<br>")
+        committed_html = ""
+        if committed:
+            if committed != self._stream_committed_text:
+                self._stream_committed_html = self._render_markdown(committed)
+                self._stream_committed_text = committed
+            committed_html = self._stream_committed_html
+        return committed_html + self._escape_html(tail).replace("\n", "<br>")
 
     def render_now(self):
         """Force a full re-render. Use after a batch of append_message(render=False).
@@ -620,6 +634,9 @@ class ChatView(QTextBrowser):
         self._html_cache = []
         self._expanded_tools = set()
         self._expanded_reasoning = set()
+        self._stream_reasoning_state = None
+        self._stream_committed_text = ""
+        self._stream_committed_html = ""
         self._hit_marks = {}
         self._follow = True
         self._pending_anchor = None
@@ -691,6 +708,8 @@ class ChatView(QTextBrowser):
         immediately — otherwise a render landing in that gap would drag the
         view back to the bottom and undo the click.
         """
+        if action == _SLIDER_MOVE_ACTION:
+            return
         if action in _UPWARD_ACTIONS:
             self._follow = False
             self._pending_anchor = self._anchor_top()
@@ -745,7 +764,8 @@ class ChatView(QTextBrowser):
         """
         bar = self.verticalScrollBar()
         position = bar.value() if value is None else value
-        self._follow = position >= self._bottom_value() - _BOTTOM_MARGIN
+        end = min(bar.maximum(), self._bottom_value())
+        self._follow = position >= end - _BOTTOM_MARGIN
         if self._follow:
             self._pending_anchor = None
             self._schedule_settle()      # close the last few pixels
@@ -764,8 +784,10 @@ class ChatView(QTextBrowser):
     def _apply_anchor(self, anchor: tuple[int, int]):
         """Put *anchor* back at the top of the viewport."""
         position, offset = anchor
+        self.document().documentLayout().documentSize()
+        max_pos = max(0, self.document().characterCount() - 1)
         cursor = QTextCursor(self.document())
-        cursor.setPosition(position)
+        cursor.setPosition(min(max(0, position), max_pos))
         delta = self.cursorRect(cursor).y() - offset
         if delta:
             bar = self.verticalScrollBar()

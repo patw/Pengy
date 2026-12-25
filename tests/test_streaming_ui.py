@@ -213,6 +213,55 @@ class TestChatViewStreaming:
             assert bar.value() == true_end()
         view.deleteLater()
 
+    def test_previous_turn_committed_html_does_not_leak_into_next_stream(self, qapp):
+        """A settled markdown block from turn 1 must never bleed under turn 2's
+        thinking card or initial streaming paragraph."""
+        from pengy.ui.chat_view import ChatView
+
+        view = ChatView()
+        view.append_message("user", "first prompt", render=False)
+        view.stream_append("PREVIOUS-TURN-PARAGRAPH\n\nstill typing", render=False)
+        assert "PREVIOUS-TURN-PARAGRAPH" in view._build_html()
+        view.stream_discard(render=False)
+        view.append_message("assistant", "FINAL-TURN-1-REPLY", render=False)
+
+        view.append_message("user", "second prompt", render=False)
+        view.stream_append_reasoning("thinking about turn 2", render=False)
+        html_thinking = view._build_html()
+        assert "thinking about turn 2" in html_thinking
+        assert "PREVIOUS-TURN-PARAGRAPH" not in html_thinking
+
+        view.stream_append("fresh turn 2 tail", render=False)
+        html_tail = view._build_html()
+        assert "fresh turn 2 tail" in html_tail
+        assert "PREVIOUS-TURN-PARAGRAPH" not in html_tail
+        view.deleteLater()
+
+    def test_slider_move_during_thumb_drag_keeps_deferring_renders(self, qapp):
+        from PySide6.QtWidgets import QAbstractSlider
+        from pengy.ui.chat_view import ChatView
+
+        view = ChatView()
+        view.resize(400, 600)
+        view.show()
+        for i in range(60):
+            view.append_message("assistant", f"line {i} " * 20, render=False)
+        view.render_now()
+        for _ in range(4):
+            qapp.processEvents()
+
+        bar = view.verticalScrollBar()
+        bar.sliderPressed.emit()
+        bar.triggerAction(QAbstractSlider.SliderAction.SliderMove)
+        bar.sliderMoved.emit(bar.maximum() // 2)
+        view.stream_append("streaming while dragging")
+        assert view._render_pending is True
+        bar.sliderReleased.emit()
+        for _ in range(4):
+            qapp.processEvents()
+        assert view._render_pending is False
+        view.deleteLater()
+
 
 class TestStreamSetting:
     def test_stream_setting_defaults_on_and_round_trips_through_the_dialog(self, qapp):

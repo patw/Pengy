@@ -1459,7 +1459,7 @@ class MainWindow(QMainWindow):
         # The live bubble was view-only; the persisted answer below replaces it
         # in ONE markdown render. Pending deltas are superseded by `content`.
         _end_stream(session)
-        session.chat_view.stream_discard(render=False)
+        session.chat_view.stream_discard(render=not content)
 
         # Accumulate into chat["usage"] rather than overwrite: LLMClient.chat()
         # reports usage per turn, and this label is more useful as "how much
