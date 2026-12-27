@@ -2236,25 +2236,38 @@ class PengyCLI:
                 desc = opt.get("description", "")
                 self.console.print(f"  [{oi}] {label}  [dim]— {desc}[/dim]")
 
+            if options:
+                self.console.print(
+                    f"[dim]  Choose 1-{len(options)}, 'c' = cancel, or type your own answer.[/dim]")
+            else:
+                self.console.print("[dim]  Type your own answer, or 'c' to cancel.[/dim]")
+
             while True:
                 try:
                     # Blank re-asks (it used to pick option 1, which is how a stray
                     # Enter answered a question the model had asked), and capture
                     # is suspended for the answer.
                     choice = self._prompt_io().ask(
-                        f"  Choose [1-{len(options)}]: ").strip()
-                    idx = int(choice) - 1
-                    if 0 <= idx < len(options):
-                        answers.append(options[idx]["label"])
-                        break
-                    self.console.print(f"[red]Please enter a number between 1 and {len(options)}.[/red]")
-                except ValueError:
-                    if not choice:
-                        continue
-                    self.console.print(f"[red]Please enter a number.[/red]")
+                        f"  Choose [1-{len(options)}]: " if options else "  Answer: ").strip()
                 except (KeyboardInterrupt, EOFError):
                     self.console.print("\n[red]Cancelled.[/red]")
                     return None
+                if not choice:
+                    continue
+                if choice.lower() == "c":
+                    self.console.print("[red]Question cancelled.[/red]")
+                    return None
+                try:
+                    idx = int(choice) - 1
+                except ValueError:
+                    # Anything else is a free-text answer, like the web/GUI Other.
+                    answers.append(choice)
+                    break
+                if 0 <= idx < len(options):
+                    answers.append(options[idx]["label"])
+                    break
+                self.console.print(
+                    f"[red]Please enter a number between 1 and {len(options)}.[/red]")
 
         self.console.print("[green]\u2713 Answers recorded.[/green]")
         return answers

@@ -42,6 +42,7 @@ class _Stub:
     def __init__(self, plan):
         self.plan = list(plan)          # [(delay_secs, response_dict)]
         self.seen: list[str] = []
+        self.tool_seen: list[str] = []
         self._lock = threading.Lock()
         stub = self
 
@@ -60,6 +61,10 @@ class _Stub:
                     if last is not None:
                         with stub._lock:
                             stub.seen.append(last.get("content") or "")
+                    last_tool = next((m for m in reversed(messages) if m.get("role") == "tool"), None)
+                    if last_tool is not None:
+                        with stub._lock:
+                            stub.tool_seen.append(last_tool.get("content") or "")
                 except Exception:
                     pass
                 with stub._lock:
@@ -108,6 +113,15 @@ class _Stub:
     def messages(self) -> list[str]:
         with self._lock:
             return list(self.seen)
+
+    def wait_for_tool(self, text: str, timeout: float = 20.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if any(text in m for m in self.tool_seen):
+                    return True
+            time.sleep(0.05)
+        return False
 
 
 def _sse_frames(response: dict) -> list[str]:
@@ -158,6 +172,21 @@ def _tool_call_response(command: str) -> dict:
                                  "tool_calls": [{"id": "call_1", "type": "function",
                                                  "function": {"name": "run_bash",
                                                               "arguments": json.dumps({"command": command})}}]}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+def _question_response(options: list[dict]) -> dict:
+    return {
+        "choices": [{"index": 0, "finish_reason": "tool_calls",
+                     "message": {"role": "assistant", "content": None,
+                                 "tool_calls": [{"id": "call_q", "type": "function",
+                                                 "function": {"name": "ask_user_question",
+                                                              "arguments": json.dumps({"questions": [{
+                                                                  "header": "Pick",
+                                                                  "question": "Which one?",
+                                                                  "options": options,
+                                                              }]})}}]}}],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
 
@@ -317,6 +346,44 @@ def test_blank_question_answer_does_not_pick_option_1(cli):
     time.sleep(1.5)
     text = session.plain()
     assert text.count("Choose [1-2]") >= 2, text
+
+
+def test_question_accepts_free_text_other(cli):
+    """Non-numeric text is a free-text answer, like the web/GUI Other option."""
+    options = [{"label": "alpha", "description": "a"}, {"label": "beta", "description": "b"}]
+    stub = _Stub([(0.3, _question_response(options)), (0.05, _text_response("done"))])
+    session = cli(stub, tool_confirmation="all")
+    assert session.wait_for("You"), session.text()
+    session.type("ask me\r")
+    assert session.wait_for("Which one?", 20), session.text()
+    assert session.wait_for("type your own answer", 20), session.text()
+    time.sleep(0.6)
+    session.type("gamma\r")
+    assert stub.wait_for_tool("**Pick**: gamma"), stub.tool_seen
+
+
+def test_question_with_no_options_accepts_free_text(cli):
+    stub = _Stub([(0.3, _question_response([])), (0.05, _text_response("done"))])
+    session = cli(stub, tool_confirmation="all")
+    assert session.wait_for("You"), session.text()
+    session.type("ask me\r")
+    assert session.wait_for("Which one?", 20), session.text()
+    time.sleep(0.6)
+    session.type("custom\r")
+    assert stub.wait_for_tool("**Pick**: custom"), stub.tool_seen
+
+
+def test_question_c_cancels(cli):
+    options = [{"label": "alpha", "description": "a"}, {"label": "beta", "description": "b"}]
+    stub = _Stub([(0.3, _question_response(options)), (0.05, _text_response("done"))])
+    session = cli(stub, tool_confirmation="all")
+    assert session.wait_for("You"), session.text()
+    session.type("ask me\r")
+    assert session.wait_for("Which one?", 20), session.text()
+    time.sleep(0.6)
+    session.type("c\r")
+    assert session.wait_for("Question cancelled", 20), session.text()
+    assert stub.wait_for_tool("User cancelled the question."), stub.tool_seen
 
 
 def test_headless_run_never_imports_the_line_editor():

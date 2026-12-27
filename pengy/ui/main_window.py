@@ -1325,7 +1325,7 @@ class MainWindow(QMainWindow):
             result = dialog.exec()
             current = self._tab_for_chat(chat_id)
             if current and current.worker is worker and worker.is_question_pending():
-                if result == QDialog.DialogCode.Accepted and dialog.answers:
+                if result == QDialog.DialogCode.Accepted and any(a.strip() for a in dialog.answers):
                     worker.send_question_response({
                         "answered": True,
                         "tool_call_id": question_data["tool_call_id"],
@@ -1564,6 +1564,8 @@ class QuestionDialog(QDialog):
         super().__init__(parent)
         self.answers: list[str] = []
         self._button_groups: list[QButtonGroup] = []
+        self._other_buttons: list[QRadioButton] = []
+        self._other_inputs: list[QLineEdit] = []
         self.setup_ui(tab_title, questions, theme)
 
     def setup_ui(self, tab_title: str, questions: list[dict], theme: dict):
@@ -1653,6 +1655,43 @@ class QuestionDialog(QDialog):
                 if oi == 0:
                     radio.setChecked(True)
 
+            # Web parity: every question also has a free-text "Other" choice.
+            # Typing in the field selects the radio, and the field text (not
+            # the "Other" label) is the answer.
+            other_radio = QRadioButton("Other")
+            other_radio.setStyleSheet(f"""
+                QRadioButton {{
+                    color: {theme['fg']};
+                    padding: 3px 0;
+                    spacing: 8px;
+                }}
+                QRadioButton::indicator {{
+                    width: 14px;
+                    height: 14px;
+                }}
+            """)
+            other_input = QLineEdit()
+            other_input.setPlaceholderText("Your own answer…")
+            other_input.setStyleSheet(f"""
+                QLineEdit {{
+                    color: {theme['fg']};
+                    background: {theme['bg']};
+                    border: 1px solid {theme['border_soft']};
+                    border-radius: 4px;
+                    padding: 4px 6px;
+                }}
+            """)
+            btn_group.addButton(other_radio, len(options))
+            group_layout.addWidget(other_radio)
+            group_layout.addWidget(other_input)
+            if not options:
+                other_radio.setChecked(True)
+            other_input.textChanged.connect(
+                lambda _text, radio=other_radio: radio.setChecked(True)
+            )
+            self._other_buttons.append(other_radio)
+            self._other_inputs.append(other_input)
+
             scroll_layout.addWidget(group_box)
 
         scroll_layout.addStretch()
@@ -1716,15 +1755,17 @@ class QuestionDialog(QDialog):
     def _on_submit(self):
         """Collect answers from all button groups."""
         self.answers = []
-        for bg in self._button_groups:
+        for qi, bg in enumerate(self._button_groups):
             checked = bg.checkedButton()
-            if checked:
+            if checked is None:
+                self.answers.append("")
+            elif qi < len(self._other_buttons) and checked is self._other_buttons[qi]:
+                self.answers.append(self._other_inputs[qi].text().strip())
+            else:
                 # Extract just the label from the button text ("label  —  description")
                 full_text = checked.text()
                 label = full_text.split("  —  ")[0] if "  —  " in full_text else full_text
                 self.answers.append(label)
-            else:
-                self.answers.append("")
         self.accept()
 
 

@@ -764,6 +764,64 @@ class TestQuestionDialog:
         assert dlg._button_groups[0].checkedButton() is not None
         assert "First" in dlg._button_groups[0].checkedButton().text()
 
+    def test_dialog_has_other_free_text_option(self, window, qapp):
+        """Web parity: every question has an Other radio + typed-answer field."""
+        from pengy.ui.main_window import QuestionDialog
+        questions = [
+            {"header": "Q", "question": "?", "options": [
+                {"label": "First", "description": "f"},
+            ]},
+        ]
+        dlg = QuestionDialog("Test", questions, window._theme, window)
+        other = dlg._other_buttons[0]
+        other_input = dlg._other_inputs[0]
+        assert other.text() == "Other"
+        assert not other.isChecked()
+        assert other_input.placeholderText()
+
+        other_input.setText("  custom answer  ")
+        assert other.isChecked()
+        dlg._on_submit()
+        assert dlg.answers == ["custom answer"]
+
+    def test_dialog_other_checked_when_no_options(self, window, qapp):
+        from pengy.ui.main_window import QuestionDialog
+        questions = [{"header": "Q", "question": "?", "options": []}]
+        dlg = QuestionDialog("Test", questions, window._theme, window)
+        assert dlg._other_buttons[0].isChecked()
+        dlg._on_submit()
+        assert dlg.answers == [""]
+
+    def test_dialog_option_answer_still_label_only(self, window, qapp):
+        from pengy.ui.main_window import QuestionDialog
+        questions = [
+            {"header": "Q", "question": "?", "options": [
+                {"label": "First", "description": "f"},
+            ]},
+        ]
+        dlg = QuestionDialog("Test", questions, window._theme, window)
+        dlg._on_submit()
+        assert dlg.answers == ["First"]
+
+    def test_blank_other_submits_cancel(self, window, qapp):
+        """An empty Other with nothing typed is not an answer (web parity)."""
+        from PySide6.QtCore import QTimer
+        from pengy.ui.main_window import QuestionDialog
+        session, worker = self._waiting_worker(window)
+        question = {"tool_call_id": "question-1", "questions": [
+            {"header": "Q", "question": "?", "options": []},
+        ]}
+
+        def submit_blank():
+            dialog = window.findChild(QuestionDialog)
+            assert dialog and dialog.isVisible()
+            dialog._on_submit()
+
+        QTimer.singleShot(0, submit_blank)
+        window._show_question_dialog(window.active_chat_id, worker, question)
+        assert worker._pending_question_response is None
+        assert worker._question_event.is_set()
+
     def test_question_queuing_state(self, window):
         """MainWindow has question queuing state initialized."""
         assert hasattr(window, '_pending_questions')
