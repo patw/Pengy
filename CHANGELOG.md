@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.5 — 2026-12-27
 
 - **The Qt `ask_user_question` dialog now has the web/CLI free-text "Other" choice.** `QuestionDialog` in `pengy/ui/main_window.py` adds an Other radio plus text field per question; typing selects it, it defaults checked when options are empty, `_on_submit()` uses the trimmed field text, and `_show_question_dialog()` treats all-blank answers as cancel. Tests in `tests/test_tabs.py`.
 - **The Python CLI accepts a free-text answer and `c` cancels at `ask_user_question`.** `_handle_question()` in `pengy/cli/main.py` keeps `1..N` option selection, adds `c` cancel, accepts any other nonempty text as the free-text "Other" answer, re-asks on blank/out-of-range input, and accepts text when a question has no options. Tests: PTY free-text, zero-option, and `c`-cancel cases in `tests/test_cli_queue.py`.
